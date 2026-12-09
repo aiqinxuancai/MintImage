@@ -58,6 +58,7 @@ dependencies:
   url_launcher: ^6.3.2
   archive: ^4.0.9
   image: ^4.12.0
+  mcp_dart: ^2.4.5
 
 dev_dependencies:
   flutter_test:

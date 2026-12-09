@@ -6,7 +6,8 @@
 | --- | --- |
 | `mint-image generate [选项]` | 执行文生图或图生图（也可省略 `generate` 直接传选项，推荐显式书写） |
 | `mint-image profiles [选项]` | 以 JSON 列出桌面端已保存的生图配置（不输出密钥、不联网） |
-| `mint-image --help` / `mint-image profiles --help` | 输出帮助文本并退出 `0`（无参运行同 `--help`） |
+| `mint-image mcp` | 以 stdio 启动本地 MCP 服务（工具 `list_profiles`、`generate_image`），供 MCP 客户端配置使用，不要在 shell 中直接调用 |
+| `mint-image --help` / `mint-image profiles --help` / `mint-image mcp --help` | 输出帮助文本并退出 `0`（无参运行同 `--help`） |
 
 ## 完整参数表
 

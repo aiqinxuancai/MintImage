@@ -89,13 +89,14 @@ ${parser.usage}
 ''';
 
 String cliUsage(ArgParser parser) =>
-    '''MintImage 命令行生图（不创建 UI，任务完成后退出）
+    '''MintImage 命令行工具（生图不创建 UI；MCP 模式持续服务）
 
 用法:
   mint-image generate --prompt "提示词" [选项]
   mint-image generate --profile "配置名称" --prompt "提示词"
   mint-image generate --model "其他模型" --prompt "提示词"
   mint-image profiles
+  mint-image mcp
   mint-image generate --prompt-file - --count 4 --parallel 2
   mint-image generate --prompt "修改说明" --image reference.png
 
@@ -104,6 +105,7 @@ ${parser.usage}
 配置优先级: 命令行 > MINT_IMAGE_* 环境变量 > MintImage 已保存配置 > 默认值。
 不指定 --profile 时使用 MintImage 当前选中的生图配置。
 默认 API: https://api.openai.com；Images 默认模型 gpt-image-2。
+mint-image mcp 以 stdio 启动本地 MCP 服务，详见 mint-image mcp --help。
 stdout: 一份 JSON 结果；stderr: 每个错误一行 JSON（帮助除外）。
 退出码: 0 全部成功；1 运行失败（含部分失败）；2 参数或输入无效。
 ''';

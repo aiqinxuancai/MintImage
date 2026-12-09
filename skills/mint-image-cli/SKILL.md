@@ -8,6 +8,8 @@ description: >-
 
 使用 `mint-image`（Windows 为 `mint-image.exe`，macOS 为 `mint-image`）在无 GUI 模式下执行 AI 生图与改图。CLI 不启动 Flutter 界面、不写入应用历史数据库、也不修改桌面端已保存配置，所有任务完成后立即退出。
 
+> 如果当前环境已接入 MintImage MCP 服务（可以看到 `generate_image`、`list_profiles` 工具），可直接调用这些工具；参数与本文 CLI 选项一一对应（如 `output_format` ↔ `--format`、`reference_images` ↔ `--image`），返回相同的 JSON 结果。本 skill 介绍通过 shell 调用 CLI 的方式。
+
 ## 1. 定位或获取 CLI 入口
 
 按以下优先级确定可执行命令（下文统一以 `mint-image` 代称）：

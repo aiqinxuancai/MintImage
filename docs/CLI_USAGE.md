@@ -1,6 +1,6 @@
 # mint-image 使用说明
 
-本目录中的 `mint-image.exe`（Windows）或 `mint-image`（macOS）是 MintImage 的命令行生图入口，适合 Agent、脚本和自动化工具调用。它不启动图形界面，所有任务完成或失败后立即退出。完整参考文档见上级目录的 `README.md`。
+本目录中的 `mint-image.exe`（Windows）或 `mint-image`（macOS）是 MintImage 的命令行入口，适合 Agent、脚本和自动化工具调用。生图命令不启动图形界面，任务完成后立即退出；也可以通过 `mcp` 子命令作为本地 MCP 服务运行（见第 7 节）。完整参考文档见上级目录的 `README.md`。
 
 > 请保留发布包的目录结构：本目录的程序依赖 `cli/lib/` 中的原生库，不要只单独复制可执行文件。可以把本目录加入 PATH，然后直接使用 `mint-image` 命令。
 
@@ -124,3 +124,48 @@ GIF/SVG、复杂度、标注图等更多参数请运行 `./mint-image --help`，
 | `0` | 全部成功，或显示帮助 |
 | `1` | 接口、网络、超时、下载或保存失败（含批量部分失败） |
 | `2` | 参数错误、配置不存在或损坏、输入文件无效 |
+
+## 7. 作为 MCP 服务使用
+
+`mint-image mcp` 以 stdio 方式启动本地 MCP 服务，供 Claude Code、Codex、Claude Desktop、Cursor 等客户端直接调用。进程由客户端启动，客户端断开后自动退出。服务同样读取桌面端当前选中的配置。
+
+在客户端中将 `command` 设置为本目录 `mint-image.exe`（macOS 为 `mint-image`）的**绝对路径**，`args` 设置为 `["mcp"]`：
+
+```json
+{
+  "mcpServers": {
+    "mint-image": {
+      "command": "D:\\Apps\\MintImage\\cli\\bin\\mint-image.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Claude Code 可以直接添加：
+
+```bash
+claude mcp add mint-image -- "D:\Apps\MintImage\cli\bin\mint-image.exe" mcp
+```
+
+Codex 写入 `~/.codex/config.toml`，并调大默认 60 秒的工具超时：
+
+```toml
+[mcp_servers.mint-image]
+command = 'D:\Apps\MintImage\cli\bin\mint-image.exe'
+args = ["mcp"]
+tool_timeout_sec = 900
+```
+
+服务提供两个工具：
+
+- `list_profiles`：列出已保存的配置，不输出密钥。
+- `generate_image`：文生图或图生图（传 `reference_images`），返回与 CLI 相同的 JSON 结果；成功生成单张不超过 3.75 MiB 的 PNG/JPEG/WebP/GIF 时，同时附带图片内容。
+
+使用提示：
+
+- 路径参数建议传绝对路径；相对路径基于客户端启动服务时的工作目录。
+- 可在客户端配置的 `env` 中设置 `MINT_IMAGE_OUTPUT_DIR`，指定默认输出目录。
+- 单次生图可能需要数分钟，请确认客户端的工具超时足够长。
+
+完整参数对照、返回结构和超时说明见上级目录 `README.md` 的「本地 MCP 服务」一节。

@@ -7,7 +7,7 @@
 **跨平台 AI 图像生成客户端**
 
 一句提示词生成图片，一张参考图改出新风格。<br/>
-兼容所有 OpenAI 格式的图像 API，Windows / macOS / Android 通用，还附带可供 Agent 调用的命令行。
+兼容所有 OpenAI 格式的图像 API，Windows / macOS / Android 通用，还附带可供 Agent 调用的命令行与 MCP 服务。
 
 [![Release](https://img.shields.io/github/v/release/aiqinxuancai/MintImage?color=0E7490&label=Release)](https://github.com/aiqinxuancai/MintImage/releases/latest)
 ![Flutter](https://img.shields.io/badge/Flutter-02569B?logo=flutter&logoColor=white)
@@ -65,6 +65,7 @@
 ### 🤖 自动化
 
 - **命令行生图** — Windows / macOS 独立控制台程序，执行完即退出
+- **MCP 服务** — `mint-image mcp` 接入 Claude Code、Codex、Cursor 等 Agent，直接调用生图工具
 - **为 Agent 设计** — 支持批量并行、JSON 结果和错误退出码
 - **复用应用配置** — 自动读取在应用中选中的 API 配置，无需重复填写密钥
 
@@ -124,9 +125,9 @@
 
 </details>
 
-## ⌨️ 命令行与 Agent 调用
+## ⌨️ 命令行、MCP 与 Agent 调用
 
-命令行功能随完整桌面包一起提供，不单独发布 CLI 包。解压 `MintImage-windows-x64.zip` 或 `MintImage-macos-arm64.zip` 后，图形界面正常启动；Agent 可调用包内的 `cli/bin/mint-image.exe`（Windows）或 `cli/bin/mint-image`（macOS）进行生图，无需安装 Flutter，也不会创建 UI。完整参数、图生图和错误协议见 [命令行文档](docs/CLI.md)。
+命令行功能随完整桌面包一起提供，不单独发布 CLI 包。解压 `MintImage-windows-x64.zip` 或 `MintImage-macos-arm64.zip` 后，图形界面正常启动；Agent 可调用包内的 `cli/bin/mint-image.exe`（Windows）或 `cli/bin/mint-image`（macOS）进行生图，无需安装 Flutter，也不会创建 UI。同一程序还可以作为 [MCP 服务](#-mcp-服务) 接入 Agent。完整参数、图生图和错误协议见 [命令行与 MCP 文档](docs/CLI.md)。
 
 <details open>
 <summary><b>Windows PowerShell 示例</b></summary>
@@ -155,6 +156,59 @@ echo $?
 - **配置**：CLI 默认读取当前用户在 MintImage 中保存并选中的生图配置，无需重复填写密钥、地址或模型；也会继承 API 协议、流式开关和请求超时。`--profile` 可按名称或 ID 选择，`profiles` 以 JSON 列出配置但不输出密钥。命令行参数、`MINT_IMAGE_*` 环境变量可以覆盖已保存配置，`--no-app-config` 可关闭自动读取。
 - **输出**：`stdout` 返回一份 JSON，包含每个任务的状态和图片绝对路径；错误同时写入 `stderr`，保留 HTTP 状态码和接口原因。
 - **退出码**：`0` 表示全部成功，`1` 表示运行失败或部分失败，`2` 表示参数、配置或输入错误。支持多个进程同时调用，自动生成的文件名不会互相覆盖。
+
+### 🔌 MCP 服务
+
+`mint-image mcp` 以 stdio 方式启动本地 MCP 服务，Claude Code、Codex、Claude Desktop、Cursor 等客户端可以直接调用生图工具，不需要拼接命令行。服务由客户端启动，客户端断开后自动退出；它同样读取桌面端当前选中的配置，API Key 不会作为工具参数暴露。
+
+| 工具 | 用途 |
+| --- | --- |
+| `list_profiles` | 列出已保存的生图配置，不联网，不输出密钥 |
+| `generate_image` | 文生图，或传入 `reference_images` 进行图生图。返回与 CLI 相同的 JSON 结果；成功生成单张不超过 3.75 MiB 的图片时，同时附带图片内容，Agent 可以直接查看 |
+
+在客户端配置中，`command` 填写包内 CLI 的**绝对路径**，`args` 填写 `["mcp"]`。macOS 路径形如 `/Users/你的用户名/Apps/MintImage/cli/bin/mint-image`。
+
+<details open>
+<summary><b>Claude Desktop / Cursor 等（mcpServers JSON）</b></summary>
+
+```json
+{
+  "mcpServers": {
+    "mint-image": {
+      "command": "D:\\Apps\\MintImage\\cli\\bin\\mint-image.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><b>Claude Code</b></summary>
+
+```bash
+claude mcp add --scope user mint-image -- "D:\Apps\MintImage\cli\bin\mint-image.exe" mcp
+```
+
+</details>
+
+<details>
+<summary><b>Codex（~/.codex/config.toml）</b></summary>
+
+```toml
+[mcp_servers.mint-image]
+command = 'D:\Apps\MintImage\cli\bin\mint-image.exe'
+args = ["mcp"]
+tool_timeout_sec = 900  # 默认 60 秒，通常不够一次生图
+```
+
+</details>
+
+- **路径**：Agent 应尽量传绝对路径。相对路径以客户端启动服务时的工作目录为基准；也可以在客户端配置的 `env` 中设置 `MINT_IMAGE_OUTPUT_DIR`，作为默认输出目录。
+- **超时**：单次生图可能需要数分钟，请把客户端的工具超时调到不低于生图超时（默认 600 秒）。客户端提供 progressToken 时，服务每 10 秒发送一次进度通知。
+
+参数对照、返回结构、环境变量和调试方法见 [本地 MCP 服务文档](docs/CLI.md#本地-mcp-服务)。
 
 ## 📦 自行构建
 
