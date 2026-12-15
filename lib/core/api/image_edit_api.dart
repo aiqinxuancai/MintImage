@@ -6,6 +6,7 @@ import '../models/generation_result.dart';
 import '../models/settings_model.dart';
 import '../services/markup_validation.dart';
 import 'api_request_logger.dart';
+import 'gemini_image_api.dart';
 import 'image_task_api.dart';
 import 'openai_client.dart';
 import 'openrouter_image_api.dart';
@@ -23,9 +24,15 @@ class ImageEditApi {
     required int timeoutSeconds,
     CancelToken? cancelToken,
   }) async {
-    final validation = request.validate(
-      usesResponsesApi: profile.apiMode == ImageGenerationApiMode.responses,
-    );
+    if (profile.apiMode == ImageGenerationApiMode.gemini) {
+      return GeminiImageApi(requestLogService: requestLogService).generate(
+        request,
+        profile,
+        timeoutSeconds: timeoutSeconds,
+        cancelToken: cancelToken,
+      );
+    }
+    final validation = request.validate(apiMode: profile.apiMode);
     if (validation != null) throw ApiException(validation);
     if (request.imagePaths.isEmpty) {
       throw const ApiException('图生图请求缺少附件。');
@@ -116,6 +123,8 @@ class ImageEditApi {
         'n': 1,
         'quality': request.quality.apiValue,
         'output_format': request.outputFormat.apiValue,
+        if (request.background != ImageBackground.auto)
+          'background': request.background.apiValue,
         if (profile.resolvedSafetyIdentifier != null)
           'safety_identifier': profile.resolvedSafetyIdentifier,
         if (request.markupPath != null)
@@ -149,6 +158,8 @@ class ImageEditApi {
       MapEntry('prompt', request.prompt),
       MapEntry('n', '1'),
       MapEntry('quality', request.quality.apiValue),
+      if (request.background != ImageBackground.auto)
+        MapEntry('background', request.background.apiValue),
       MapEntry('output_format', request.outputFormat.apiValue),
       if (profile.resolvedSafetyIdentifier != null)
         MapEntry('safety_identifier', profile.resolvedSafetyIdentifier!),

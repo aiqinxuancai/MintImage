@@ -1,8 +1,58 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mint_image/core/models/generation_request.dart';
+import 'package:mint_image/core/models/image_layer.dart';
 import 'package:mint_image/core/models/image_record.dart';
 
 void main() {
+  test('layer metadata round trips and thumbnails prefer a flat preview', () {
+    const layer = ImageLayer(
+      id: 'a',
+      name: '主体',
+      kind: ImageLayerKind.raster,
+      order: 1,
+      filePath: 'a.png',
+      mimeType: 'image/png',
+      width: 5,
+      height: 9,
+      opacity: 0.6,
+      visible: false,
+    );
+    final decoded = decodeImageLayers(encodeImageLayers([layer]));
+    expect(decoded.single.toJson(), layer.toJson());
+    expect(decodeImageLayers('broken'), isEmpty);
+    final record =
+        ImageRecord.pending(
+          id: 'r',
+          request: GenerationRequest.fromJson({
+            'layerMode': 'raster',
+            'layerCount': 4,
+            'background': 'transparent',
+          }),
+          model: 'banana',
+          createdAt: DateTime(2026),
+        ).copyWith(
+          layers: decoded,
+          resultImagePath: 'r.png',
+          previewImagePath: 'preview.png',
+        );
+    expect(
+      record.hasLayers &&
+          record.isRasterLayered &&
+          record.isTransparentBackground,
+      isTrue,
+    );
+    expect(record.layerCount, 4);
+    expect(record.displayThumbnailPath, 'preview.png');
+    final changed = record.copyWith(
+      clearLayerCount: true,
+      clearPreviewImagePath: true,
+      layerMode: 'svg',
+    );
+    expect(changed.layerCount, isNull);
+    expect(changed.isSvgLayered, isTrue);
+    expect(changed.displayThumbnailPath, 'r.png');
+  });
+
   test('pending records start unstarred and copyWith can toggle favorite', () {
     final record = ImageRecord.pending(
       id: 'record-0',

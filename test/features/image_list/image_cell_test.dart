@@ -7,7 +7,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:mint_image/core/api/openai_client.dart';
+import 'package:mint_image/core/database/image_record_dao.dart';
+import 'package:mint_image/core/models/generation_request.dart';
+import 'package:mint_image/core/providers/generation_provider.dart';
+import 'package:mint_image/core/providers/settings_provider.dart';
+import 'package:mint_image/core/providers/update_check_provider.dart';
+import 'package:mint_image/core/services/update_check_service.dart';
+import 'package:mint_image/features/home/home_page.dart';
+import 'package:mint_image/core/models/image_layer.dart';
 import 'package:mint_image/core/models/image_record.dart';
+import 'package:mint_image/shared/widgets/checkerboard_background.dart';
 import 'package:mint_image/core/models/settings_model.dart';
 import 'package:mint_image/core/providers/app_providers.dart';
 import 'package:mint_image/features/image_list/image_cell.dart';
@@ -17,6 +27,259 @@ import 'package:photo_view/photo_view_gallery.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final retry in [true, false]) {
+    testWidgets(
+      'layered ${retry ? 'retry' : 'regeneration'} reports missing compatible profile',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final record = _record.copyWith(
+          layerMode: 'raster',
+          status: retry ? ImageRecordStatus.error : ImageRecordStatus.done,
+        );
+        final requests = <GenerationRequest>[];
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(
+                await SharedPreferences.getInstance(),
+              ),
+              initialSettingsModelProvider.overrideWithValue(_settings),
+              initialImageRecordsProvider.overrideWithValue([record]),
+              imageRecordDaoProvider.overrideWithValue(_Dao()),
+              updateCheckServiceProvider.overrideWithValue(_NoUpdate()),
+              generationProvider.overrideWith(
+                (ref) => _CaptureGeneration(ref, requests),
+              ),
+            ],
+            child: const MaterialApp(home: HomePage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.longPress(find.byType(ImageCell));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(retry ? '重试本次请求' : '再生成一张'));
+        await tester.pumpAndSettle();
+        expect(requests, isEmpty);
+        expect(find.textContaining('支持分层的 Gemini 配置'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  test(
+    'retry prefers the original compatible profile, then a unique match, preserving video size',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final gemini = _apiProfile.copyWith(
+        id: 'g',
+        apiMode: ImageGenerationApiMode.gemini,
+        model: 'gemini-nano-banana-3',
+      );
+      for (final count in [1, 2]) {
+        final requests = <GenerationRequest>[];
+        final container = ProviderContainer(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            initialSettingsModelProvider.overrideWithValue(
+              _settings.copyWith(
+                profiles: [
+                  _apiProfile,
+                  gemini,
+                  gemini.copyWith(id: 'old', model: 'gemini-3-pro-image'),
+                  gemini.copyWith(id: 'empty', apiKey: ' '),
+                  if (count == 2) gemini.copyWith(id: 'second'),
+                ],
+              ),
+            ),
+            generationProvider.overrideWith(
+              (ref) => _CaptureGeneration(ref, requests),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final controller = container.read(generationProvider.notifier);
+        final record = _record.copyWith(
+          apiProfileId: 'g',
+          layerMode: 'raster',
+          background: 'transparent',
+          width: 1920,
+          height: 1088,
+        );
+        await controller.retryRecord(record);
+        expect(requests.single.apiProfileId, 'g');
+        expect(requests.single.sizePreset, SizePreset.video169);
+        expect(requests.single.background, ImageBackground.auto);
+        final retry = controller.regenerateRecord(
+          record.copyWith(apiProfileId: 'missing'),
+        );
+        if (count == 1) {
+          await retry;
+          expect(requests.last.apiProfileId, 'g');
+        } else {
+          await expectLater(retry, throwsA(isA<ApiException>()));
+          expect(requests, hasLength(1));
+        }
+      }
+    },
+  );
+
+  for (final count in [0, 1, 2]) {
+    testWidgets(
+      'history decomposition routes among $count configured Gemini profiles',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final profiles = [
+          _apiProfile,
+          _apiProfile.copyWith(
+            id: 'empty',
+            apiMode: ImageGenerationApiMode.gemini,
+            apiKey: ' ',
+          ),
+          for (var i = 1; i <= count; i++)
+            _apiProfile.copyWith(
+              id: 'g$i',
+              name: 'Gemini $i',
+              apiMode: ImageGenerationApiMode.gemini,
+              model: 'gemini-nano-banana-3',
+            ),
+        ];
+        final record = _record.copyWith(
+          status: ImageRecordStatus.done,
+          resultImagePath: File('icon/icon.png').absolute.path,
+        );
+        final requests = <GenerationRequest>[];
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              initialSettingsModelProvider.overrideWithValue(
+                _settings.copyWith(profiles: profiles),
+              ),
+              initialImageRecordsProvider.overrideWithValue([record]),
+              imageRecordDaoProvider.overrideWithValue(_Dao()),
+              updateCheckServiceProvider.overrideWithValue(_NoUpdate()),
+              generationProvider.overrideWith(
+                (ref) => _CaptureGeneration(ref, requests),
+              ),
+            ],
+            child: const MaterialApp(home: HomePage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.longPress(find.byType(ImageCell));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('拆分为图层 (Banana 3)'));
+        await tester.pumpAndSettle();
+        if (count == 0) {
+          expect(find.textContaining('拆分为图层需要 Gemini API 配置'), findsOneWidget);
+          expect(requests, isEmpty);
+        } else {
+          if (count == 2) {
+            expect(requests, isEmpty);
+            await tester.tap(find.text('Gemini 2'));
+            await tester.pumpAndSettle();
+          }
+          final request = requests.single;
+          expect(request.apiProfileId, 'g$count');
+          expect(request.layerMode, ImageLayerMode.raster);
+          expect(request.imagePaths, [record.resultImagePath]);
+          expect(request.background, ImageBackground.auto);
+          expect(
+            find.text('已使用「Gemini $count」提交 Banana 3 拆层任务。'),
+            findsOneWidget,
+          );
+        }
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(HomePage)),
+        );
+        expect(
+          container.read(settingsProvider).activeProfileId,
+          _apiProfile.id,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets(
+    'transparent raster histories show badges, checkerboard and quick actions',
+    (tester) async {
+      final path = File('icon/icon.png').absolute.path;
+      final record = _record.copyWith(
+        status: ImageRecordStatus.done,
+        resultImagePath: path,
+        background: 'transparent',
+        layerMode: 'raster',
+        layers: [
+          ImageLayer(
+            id: 'fg',
+            name: '素材',
+            kind: ImageLayerKind.raster,
+            order: 0,
+            filePath: path,
+            mimeType: 'image/png',
+          ),
+        ],
+      );
+      var cutouts = 0, splits = 0;
+      await _pumpImageCell(
+        tester,
+        record,
+        onCutout: () => cutouts++,
+        onDecomposeLayers: () => splits++,
+      );
+      expect(find.text('1 层'), findsOneWidget);
+      expect(find.text('透明'), findsOneWidget);
+      expect(
+        tester
+            .widget<CheckerboardBackground>(find.byType(CheckerboardBackground))
+            .style,
+        CheckerboardStyle.light,
+      );
+      for (final label in ['一键抠图', '拆分为图层 (Banana 3)']) {
+        await tester.longPress(find.byType(ImageCell));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text(label));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      expect(cutouts, 1);
+      expect(splits, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'layered SVG uses the supplied preview and falls back to the document',
+    (tester) async {
+      final preview = File('icon/icon.png').absolute.path;
+      final record = _record.copyWith(
+        status: ImageRecordStatus.done,
+        layerMode: 'svg',
+        outputFormat: 'svg',
+        resultImagePath: File('test/fixtures/generated.svg').absolute.path,
+        previewImagePath: preview,
+      );
+      await _pumpImageCell(tester, record);
+      expect(find.text('SVG 分层'), findsOneWidget);
+      expect(find.byType(RecordSvgImage), findsNothing);
+      expect(
+        (tester.widget<Image>(find.byType(Image)).image as FileImage).file.path,
+        preview,
+      );
+      await _pumpImageCell(
+        tester,
+        record.copyWith(previewImagePath: 'missing.png'),
+      );
+      expect(find.byType(RecordSvgImage), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('plays animated GIF in the list and full screen preview', (
     tester,
@@ -300,6 +563,8 @@ Future<void> _pumpImageCell(
   WidgetTester tester,
   ImageRecord record, {
   VoidCallback? onRegenerate,
+  VoidCallback? onCutout,
+  VoidCallback? onDecomposeLayers,
   VoidCallback? onAppendCurrentImageToAttachments,
   Future<void> Function(Future<void> Function() navigate)? onPreviewNavigation,
 }) async {
@@ -323,6 +588,8 @@ Future<void> _pumpImageCell(
                 imageHeight: 180,
                 onReusePrompt: () {},
                 onReuseEdit: () {},
+                onCutout: onCutout,
+                onDecomposeLayers: onDecomposeLayers,
                 onRegenerate: onRegenerate ?? () {},
                 onRetry: () {},
                 onCancel: () {},
@@ -381,3 +648,31 @@ final _record = ImageRecord(
   usedSingleImageFallback: false,
   isFavorite: false,
 );
+
+class _CaptureGeneration extends GenerationController {
+  _CaptureGeneration(super.ref, this.requests);
+  final List<GenerationRequest> requests;
+
+  @override
+  Future<void> submit(
+    GenerationRequest request, {
+    String? favoriteFolderId,
+  }) async {
+    requests.add(request);
+  }
+}
+
+class _NoUpdate implements UpdateCheckService {
+  @override
+  Future<UpdateInfo> checkLatestRelease() async => const UpdateInfo(
+    currentVersion: '1',
+    latestVersion: '1',
+    releaseUrl: '',
+    hasUpdate: false,
+  );
+}
+
+class _Dao implements ImageRecordDao {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

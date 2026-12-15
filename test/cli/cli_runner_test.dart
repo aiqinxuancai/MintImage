@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:mint_image/cli/cli_image_writer.dart';
+import 'package:mint_image/cli/cli_options.dart';
 import 'package:mint_image/cli/cli_runner.dart';
 import 'package:mint_image/core/models/settings_model.dart';
 import 'package:path/path.dart' as p;
@@ -194,6 +197,583 @@ void main() {
     );
     return file;
   }
+
+  const gemini = ['--api-mode', 'gemini'];
+  final png = img.encodePng(
+    img.Image(width: 2, height: 1, numChannels: 4)
+      ..setPixelRgba(0, 0, 240, 0, 0, 255),
+  );
+  final pngPart = {
+    'inlineData': {'mimeType': 'image/png', 'data': base64Encode(png)},
+  };
+  List<Map<String, dynamic>> mockGemini(List<Object> parts) {
+    final bodies = <Map<String, dynamic>>[];
+    respond = (request) async {
+      bodies.add(
+        jsonDecode(await utf8.decoder.bind(request).join())
+            as Map<String, dynamic>,
+      );
+      await _json(request, {
+        'candidates': [
+          {
+            'content': {'parts': parts},
+          },
+        ],
+      });
+    };
+    return bodies;
+  }
+
+  test('Gemini uses its own host and defaults without a saved profile', () async {
+    final options = await CliOptions.fromArguments(
+      createCliParser().parse([...gemini, '-p', 'mint']),
+      {'MINT_IMAGE_API_KEY': _key},
+      const Stream.empty(),
+    );
+    expect(
+      options.profile.generationEndpoint,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent',
+    );
+  });
+
+  test(
+    'Gemini relay preserves version and single-image JSON, maps overrides',
+    () async {
+      final bodies = mockGemini([pngPart]);
+      final handler = respond;
+      final headers = <String?>[];
+      respond = (request) {
+        headers.add(request.headers.value('x-goog-api-key'));
+        return handler(request);
+      };
+      for (final version in ['v1beta', 'v1']) {
+        final result = await run([
+          ...gemini,
+          '-p',
+          'mint',
+          '--base-url',
+          "${environment['MINT_IMAGE_BASE_URL']}/relay/$version/",
+          '--model',
+          'models/gemini-3.1-flash-image',
+          '--aspect-ratio',
+          '16:9',
+          '--image-size',
+          '2K',
+          '--thinking-level',
+          'high',
+          '--background',
+          'transparent',
+        ]);
+        expect(result.code, 0, reason: result.error);
+        expect(
+          paths.last,
+          '/relay/$version/models/gemini-3.1-flash-image:generateContent',
+        );
+        final task = result.json['results'].single as Map;
+        expect(
+          task.keys,
+          unorderedEquals(['index', 'ok', 'files', 'elapsed_ms']),
+        );
+        expect(await File(task['files'].single as String).readAsBytes(), png);
+        expect(bodies.last['generationConfig'], {
+          'responseModalities': ['TEXT', 'IMAGE'],
+          'thinkingConfig': {'thinkingLevel': 'HIGH'},
+          'imageConfig': {
+            'aspectRatio': '16:9',
+            'imageSize': '2K',
+            'background': 'TRANSPARENT',
+          },
+        });
+      }
+      expect(authorization, [null, null]);
+      expect(headers, [_key, _key]);
+    },
+  );
+
+  test(
+    'Gemini profiles expose and inherit thinking level with per-run override',
+    () async {
+      final settings = await writeSettings([
+        {
+          ...savedProfile(
+            'banana',
+            '香蕉',
+            apiMode: 'gemini',
+            model: 'gemini-nano-banana-3',
+          ),
+          'geminiThinkingLevel': 'high',
+        },
+        savedProfile('openai', '普通'),
+      ]);
+      final env = {'MINT_IMAGE_SETTINGS_FILE': settings.path};
+      final listed = await run(['profiles'], env: env);
+      expect(listed.json['profiles'][0]['gemini_thinking_level'], 'high');
+      expect(
+        listed.json['profiles'][1],
+        isNot(contains('gemini_thinking_level')),
+      );
+      expect(listed.output, isNot(contains('saved-profile-secret')));
+      final bodies = mockGemini([pngPart]);
+      for (final override in [null, 'default', 'minimal']) {
+        final result = await run([
+          '-p',
+          '海报',
+          if (override != null) '--thinking-level=$override',
+        ], env: env);
+        expect(result.code, 0, reason: result.error);
+      }
+      expect(paths.toSet(), {
+        '/v1beta/models/gemini-nano-banana-3:generateContent',
+      });
+      expect(bodies.map((body) => body['generationConfig']['thinkingConfig']), [
+        {'thinkingLevel': 'HIGH'},
+        null,
+        {'thinkingLevel': 'MINIMAL'},
+      ]);
+    },
+  );
+
+  test(
+    'transparent Images requests and prompt-free cutout use appropriate endpoints',
+    () async {
+      final image = await File(
+        p.join(directory.path, 'product.png'),
+      ).writeAsBytes(png);
+      final bodies = <String>[];
+      final handler = respond;
+      respond = (request) async {
+        bodies.add(await latin1.decoder.bind(request).join());
+        await handler(request);
+      };
+      final single = await run(['-p', 'mint', '--background', 'transparent']);
+      expect(single.code, 0, reason: single.error);
+      expect(jsonDecode(bodies.single)['background'], 'transparent');
+      final cutout = await run(['--cutout', '--image', image.path]);
+      expect(cutout.code, 0, reason: cutout.error);
+      expect(paths, ['/v1/images/generations', '/v1/images/edits']);
+      expect(bodies.last, contains('name="background"\r\n\r\ntransparent'));
+      expect(bodies.last, contains('name="output_format"\r\n\r\npng'));
+      expect(bodies.last, contains('true RGBA'));
+      expect(bodies.last, isNot(contains('name="size"')));
+    },
+  );
+
+  test(
+    'Gemini cutout passes original and markup guide with target prompt',
+    () async {
+      final source = await File(
+        p.join(directory.path, 'source.png'),
+      ).writeAsBytes(png);
+      final overlay = await File(p.join(directory.path, 'guide.png'))
+          .writeAsBytes(
+            img.encodePng(
+              img.Image(width: 2, height: 1, numChannels: 4)
+                ..setPixelRgba(1, 0, 0, 255, 0, 255),
+            ),
+          );
+      final bodies = mockGemini([pngPart]);
+      final result = await run([
+        ...gemini,
+        '--cutout',
+        '--image',
+        source.path,
+        '--markup',
+        overlay.path,
+        '--prompt',
+        '只保留叶子',
+        '--size',
+        '1311x901',
+      ]);
+      expect(result.code, 0, reason: result.error);
+      final parts = bodies.single['contents'][0]['parts'] as List;
+      expect(parts, hasLength(3));
+      expect(parts[0]['inlineData']['data'], base64Encode(png));
+      final guide = img.decodePng(
+        base64Decode(parts[1]['inlineData']['data'] as String),
+      )!;
+      expect(guide.getPixel(0, 0).r, 240);
+      expect(guide.getPixel(1, 0).g, 255);
+      expect(parts.last['text'], contains('只保留叶子'));
+      expect(parts.last['text'], contains('marked region'));
+      expect(bodies.single['generationConfig']['imageConfig'], {
+        'background': 'TRANSPARENT',
+        'imageSize': '1311x901',
+      });
+    },
+  );
+
+  test('cutout accepts WebP and an optional prompt from stdin', () async {
+    final source = await File(
+      p.join(directory.path, 'source.png'),
+    ).writeAsBytes(png);
+    final options = await CliOptions.fromArguments(
+      createCliParser().parse([
+        '--cutout',
+        '--format',
+        'webp',
+        '--image',
+        source.path,
+        '--prompt-file',
+        '-',
+      ]),
+      environment,
+      Stream.value(utf8.encode('\uFEFF叶子')),
+    );
+    expect(options.request.prompt, startsWith('叶子\n'));
+    expect(options.request.outputFormat.apiValue, 'webp');
+    expect(options.request.background.apiValue, 'transparent');
+    expect(options.request.isAutoSize, isTrue);
+  });
+
+  test(
+    'raster layers preserve order, composite pixels and export a layered PSD',
+    () async {
+      final foreground = img.encodePng(
+        img.Image(width: 2, height: 1, numChannels: 4)
+          ..setPixelRgba(0, 0, 0, 0, 200, 128),
+      );
+      const labels = ['底图', '商品', '字样', '光效'];
+      final bodies = mockGemini([
+        {'thought': true, ...pngPart},
+        for (var i = 0; i < labels.length; i++) ...[
+          {'text': labels[i]},
+          if (i == 3)
+            {
+              'inlineData': {
+                'mimeType': 'image/png',
+                'data': base64Encode(foreground),
+              },
+            }
+          else
+            pngPart,
+        ],
+      ]);
+      final result = await run([
+        ...gemini,
+        '-p',
+        '商品海报',
+        '--layer-mode',
+        'raster',
+        '--layer-count',
+        '4',
+        '--size',
+        'auto',
+        '--export-psd',
+      ]);
+      expect(result.code, 0, reason: result.error);
+      expect(bodies.single['generationConfig'], isNot(contains('imageConfig')));
+      expect(
+        bodies.single['contents'][0]['parts'].last['text'],
+        contains('Return 4 separate'),
+      );
+      final task = result.json['results'].single;
+      final files = (task['files'] as List).cast<String>();
+      expect(files, hasLength(4));
+      expect(task['layers'], hasLength(4));
+      for (var i = 0; i < files.length; i++) {
+        expect(files[i], endsWith('-1-${i + 1}.png'));
+        expect(await File(files[i]).readAsBytes(), i == 3 ? foreground : png);
+        expect(task['layers'][i], {
+          'index': i + 1,
+          'name': labels[i],
+          'kind': i == 0 ? 'background' : 'raster',
+          'mime_type': 'image/png',
+          'path': files[i],
+        });
+      }
+      expect(task['composite_file'], endsWith('-1-composite.png'));
+      final composite = img.decodePng(
+        await File(task['composite_file'] as String).readAsBytes(),
+      )!;
+      expect(composite.getPixel(0, 0).r, closeTo(120, 1));
+      expect(composite.getPixel(0, 0).b, 100);
+      expect(task['psd_file'], endsWith('-1.psd'));
+      final psd = await File(task['psd_file'] as String).readAsBytes();
+      expect(ascii.decode(psd.take(4).toList()), '8BPS');
+      expect(psd.buffer.asByteData().getInt16(42), -4);
+    },
+  );
+
+  test(
+    'layered batches give each task a unique PNG composite even for one layer',
+    () async {
+      final bodies = mockGemini([
+        {
+          'inlineData': {
+            'mimeType': 'image/jpeg',
+            'data': base64Encode(img.encodeJpg(img.decodePng(png)!)),
+          },
+        },
+      ]);
+      final result = await run([
+        ...gemini,
+        '-p',
+        '图层',
+        '--layer-mode',
+        'raster',
+        '--background',
+        'opaque',
+        '--count',
+        '2',
+        '--parallel',
+        '2',
+      ]);
+      expect(result.code, 0, reason: result.error);
+      expect(
+        bodies.first['generationConfig']['imageConfig'],
+        isNot(contains('background')),
+      );
+      final tasks = result.json['results'] as List;
+      expect(tasks.map((task) => task['composite_file']).toSet(), hasLength(2));
+      for (final task in tasks) {
+        expect(task['layers'][0]['mime_type'], 'image/png');
+        expect(
+          img.decodePng(await File(task['files'][0] as String).readAsBytes()),
+          isNotNull,
+        );
+        expect(File(task['composite_file'] as String).existsSync(), isTrue);
+        expect(task, isNot(contains('psd_file')));
+      }
+    },
+  );
+
+  test(
+    'SVG layering exports preview and original document as well as PSD',
+    () async {
+      final bodies = mockGemini([
+        pngPart,
+        {
+          'inlineData': {
+            'mimeType': 'image/svg+xml',
+            'data': base64Encode(utf8.encode(generatedSvg)),
+          },
+        },
+      ]);
+      final result = await run([
+        ...gemini,
+        '-p',
+        'vector',
+        '--layer-mode',
+        'svg',
+        '--stream',
+        '--export-psd',
+      ]);
+      expect(result.code, 0, reason: result.error);
+      expect(paths.single, endsWith(':generateContent'));
+      expect(
+        bodies.single['generationConfig']['imageConfig']['task'],
+        'SVG_LAYERING',
+      );
+      final task = result.json['results'].single;
+      expect(task['files'], hasLength(2));
+      expect(task['layers'][0]['kind'], 'composite');
+      expect(task['layers'][1]['kind'], 'svg');
+      expect(task['layers'][1]['mime_type'], 'image/svg+xml');
+      expect(task['composite_file'], task['files'][0]);
+      expect(task['files'][0], endsWith('.png'));
+      expect(task['files'][1], endsWith('.svg'));
+      expect(await File(task['files'][0] as String).readAsBytes(), png);
+      expect(
+        await File(task['files'][1] as String).readAsString(),
+        generatedSvg,
+      );
+      final psd = await File(task['psd_file'] as String).readAsBytes();
+      expect(ascii.decode(psd.take(4).toList()), '8BPS');
+    },
+  );
+
+  test(
+    'vector-only text SVG is preserved if there is no bitmap for PSD',
+    () async {
+      const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg"><text>叶子</text></svg>';
+      mockGemini([
+        {'text': '```svg\n$svg\n```'},
+      ]);
+      for (final export in [false, true]) {
+        final result = await run([
+          ...gemini,
+          '-p',
+          'vector',
+          '--layer-mode',
+          'svg',
+          if (export) '--export-psd',
+        ]);
+        expect(result.code, export ? 1 : 0, reason: result.error);
+        final task = result.json['results'].single;
+        expect(await File(task['files'].single as String).readAsString(), svg);
+        expect(task, isNot(contains('composite_file')));
+        expect(task, isNot(contains('psd_file')));
+        if (export) {
+          expect(task['error']['type'], 'invalid_response');
+          expect(task['error']['message'], contains('位图'));
+        }
+      }
+    },
+  );
+
+  test('Gemini refuses incompatible named outputs before HTTP', () async {
+    for (final ext in ['webp', 'jpg', 'jpeg', 'JPG']) {
+      final result = await run([
+        ...gemini,
+        '-p',
+        'leaf',
+        '--format',
+        ext == 'webp' ? 'webp' : 'jpeg',
+        '--output',
+        p.join(directory.path, 'out.$ext'),
+      ]);
+      expect(result.code, 2);
+      expect(result.json['error']['message'], contains('.png 或 --output-dir'));
+    }
+    expect(paths, isEmpty);
+  });
+
+  test(
+    'known Gemini limits and invalid relay addresses fail locally, custom aliases pass',
+    () async {
+      for (final args in [
+        ['--model', 'gemini-3-pro-image', '--layer-mode', 'raster'],
+        ['--model', 'gemini-3.1-flash-image', '--thinking-level', 'medium'],
+        [
+          '--model',
+          'models/gemini-2.5-flash-image-preview',
+          '--image-size',
+          '2K',
+        ],
+        ['--model', 'gemini-3-pro-image', '--size', '1311x901'],
+        for (final suffix in ['?key=x', '#frag'])
+          ['--base-url', "${environment['MINT_IMAGE_BASE_URL']}$suffix"],
+      ]) {
+        final result = await run([...gemini, '-p', 'leaf', ...args]);
+        expect(
+          result.json['error']['type'],
+          'invalid_arguments',
+          reason: args.toString(),
+        );
+      }
+      expect(paths, isEmpty);
+      mockGemini([pngPart]);
+      final runRelay = await run([
+        ...gemini,
+        '-p',
+        'leaf',
+        '--model',
+        'custom-relay',
+        '--image-size',
+        '8K',
+      ]);
+      expect(runRelay.code, 0, reason: runRelay.error);
+      expect(paths, hasLength(1));
+    },
+  );
+
+  test('invalid cutout, layer and Gemini settings fail locally', () async {
+    final source = await File(
+      p.join(directory.path, 'source.png'),
+    ).writeAsBytes(png);
+    final cutout = ['--cutout', '--image', source.path];
+    const raster = [...gemini, '-p', 'art', '--layer-mode', 'raster'];
+    const svg = [...gemini, '-p', 'art', '--layer-mode', 'svg'];
+    for (final args in [
+      ['--cutout'],
+      [...cutout, '--background', 'opaque'],
+      [...cutout, '--format', 'jpeg'],
+      [...cutout, '--prompt', 'cat', '--prompt-file', '-'],
+      [...cutout, ...raster],
+      ['-p', 'art', '--layer-mode', 'raster'],
+      ['-p', 'art', '--background', 'transparent', '--format', 'jpeg'],
+      ['-p', 'art', '--export-psd'],
+      ['-p', 'art', '--layer-count', '3'],
+      ['-p', 'art', '--thinking-level', 'high'],
+      ['-p', 'art', '--aspect-ratio', '3:2'],
+      ['-p', 'art', '--image-size', '1K'],
+      [...raster, '--layer-count', '2'],
+      [...raster, '--layer-count', '7'],
+      [...raster, '--layer-count', '3.5'],
+      [...raster, '--output', p.join(directory.path, 'single.png')],
+      [...raster, '--format', 'webp'],
+      [...svg, '--output', p.join(directory.path, 'single.svg')],
+      [...svg, '--format', 'png'],
+      [...svg, '--layer-count', '4'],
+      [...gemini, '-p', 'art', '--size', '1024x1024', '--aspect-ratio', '1:1'],
+      [...gemini, '-p', 'art', '--size', '850x850', '--image-size', '2K'],
+      [...gemini, '-p', 'art', '--format', 'svg'],
+      [...gemini, '-p', 'art', '--complexity', 'low'],
+    ]) {
+      final failed = await run(args);
+      expect(failed.code, 2, reason: args.toString());
+      expect(
+        failed.json['error']['type'],
+        'invalid_arguments',
+        reason: args.toString(),
+      );
+    }
+    final noDirectory = await _run([...raster, '--export-psd'], environment);
+    expect(noDirectory.json['error']['type'], 'invalid_arguments');
+    expect(paths, isEmpty);
+  });
+
+  test(
+    'SVG layers can export embedded bitmaps without a separate preview',
+    () async {
+      final svg =
+          '<svg xmlns="http://www.w3.org/2000/svg">'
+          '<image href="data:image/png;base64,${base64Encode(png)}"/></svg>';
+      mockGemini([
+        {'text': svg},
+      ]);
+      final result = await run([
+        ...gemini,
+        '-p',
+        'vector',
+        '--layer-mode',
+        'svg',
+        '--export-psd',
+      ]);
+      expect(result.code, 0, reason: result.error);
+      final task = result.json['results'].single;
+      expect(task['files'], hasLength(1));
+      expect(task, isNot(contains('composite_file')));
+      final psd = await File(task['psd_file'] as String).readAsBytes();
+      expect(psd.buffer.asByteData().getInt16(42), -1);
+    },
+  );
+
+  test('a preview alone cannot satisfy an SVG layering request', () async {
+    mockGemini([pngPart]);
+    final result = await run([
+      ...gemini,
+      '-p',
+      'vector',
+      '--layer-mode',
+      'svg',
+    ]);
+    expect(result.code, 1);
+    final task = result.json['results'].single;
+    expect(task['error']['type'], 'invalid_response');
+    expect(await File(task['files'].single as String).readAsBytes(), png);
+  });
+
+  test(
+    'writing the same auxiliary name twice preserves the first file',
+    () async {
+      final options = await CliOptions.fromArguments(
+        createCliParser().parse(['-p', 'mint', '--output-dir', directory.path]),
+        environment,
+        const Stream.empty(),
+      );
+      final writer = CliImageWriter(options);
+      addTearDown(writer.close);
+      const suffix = '1-composite.png';
+      final path = await writer.writeAuxiliaryBytes(png, suffix: suffix);
+      await expectLater(
+        writer.writeAuxiliaryBytes(base64Decode(_pngBase64), suffix: suffix),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await File(path).readAsBytes(), png);
+    },
+  );
 
   test('help exits successfully without configuration or a request', () async {
     final result = await _run(['--help'], {});

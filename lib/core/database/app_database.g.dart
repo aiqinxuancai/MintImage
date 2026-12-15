@@ -192,6 +192,61 @@ class $ImageRecordsTableTable extends ImageRecordsTable
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _backgroundMeta = const VerificationMeta(
+    'background',
+  );
+  @override
+  late final GeneratedColumn<String> background = GeneratedColumn<String>(
+    'background',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _layerModeMeta = const VerificationMeta(
+    'layerMode',
+  );
+  @override
+  late final GeneratedColumn<String> layerMode = GeneratedColumn<String>(
+    'layer_mode',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _layerCountMeta = const VerificationMeta(
+    'layerCount',
+  );
+  @override
+  late final GeneratedColumn<int> layerCount = GeneratedColumn<int>(
+    'layer_count',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _layersJsonMeta = const VerificationMeta(
+    'layersJson',
+  );
+  @override
+  late final GeneratedColumn<String> layersJson = GeneratedColumn<String>(
+    'layers_json',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _previewImagePathMeta = const VerificationMeta(
+    'previewImagePath',
+  );
+  @override
+  late final GeneratedColumn<String> previewImagePath = GeneratedColumn<String>(
+    'preview_image_path',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _modelMeta = const VerificationMeta('model');
   @override
   late final GeneratedColumn<String> model = GeneratedColumn<String>(
@@ -303,6 +358,11 @@ class $ImageRecordsTableTable extends ImageRecordsTable
     complexity,
     svgOptions,
     markupPath,
+    background,
+    layerMode,
+    layerCount,
+    layersJson,
+    previewImagePath,
     model,
     status,
     errorMessage,
@@ -454,6 +514,39 @@ class $ImageRecordsTableTable extends ImageRecordsTable
         markupPath.isAcceptableOrUnknown(data['markup_path']!, _markupPathMeta),
       );
     }
+    if (data.containsKey('background')) {
+      context.handle(
+        _backgroundMeta,
+        background.isAcceptableOrUnknown(data['background']!, _backgroundMeta),
+      );
+    }
+    if (data.containsKey('layer_mode')) {
+      context.handle(
+        _layerModeMeta,
+        layerMode.isAcceptableOrUnknown(data['layer_mode']!, _layerModeMeta),
+      );
+    }
+    if (data.containsKey('layer_count')) {
+      context.handle(
+        _layerCountMeta,
+        layerCount.isAcceptableOrUnknown(data['layer_count']!, _layerCountMeta),
+      );
+    }
+    if (data.containsKey('layers_json')) {
+      context.handle(
+        _layersJsonMeta,
+        layersJson.isAcceptableOrUnknown(data['layers_json']!, _layersJsonMeta),
+      );
+    }
+    if (data.containsKey('preview_image_path')) {
+      context.handle(
+        _previewImagePathMeta,
+        previewImagePath.isAcceptableOrUnknown(
+          data['preview_image_path']!,
+          _previewImagePathMeta,
+        ),
+      );
+    }
     if (data.containsKey('model')) {
       context.handle(
         _modelMeta,
@@ -594,6 +687,26 @@ class $ImageRecordsTableTable extends ImageRecordsTable
         DriftSqlType.string,
         data['${effectivePrefix}markup_path'],
       ),
+      background: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}background'],
+      ),
+      layerMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}layer_mode'],
+      ),
+      layerCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}layer_count'],
+      ),
+      layersJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}layers_json'],
+      ),
+      previewImagePath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}preview_image_path'],
+      ),
       model: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}model'],
@@ -654,6 +767,11 @@ class ImageRecordsTableData extends DataClass
   final String? complexity;
   final String? svgOptions;
   final String? markupPath;
+  final String? background;
+  final String? layerMode;
+  final int? layerCount;
+  final String? layersJson;
+  final String? previewImagePath;
   final String model;
   final String status;
   final String? errorMessage;
@@ -680,6 +798,11 @@ class ImageRecordsTableData extends DataClass
     this.complexity,
     this.svgOptions,
     this.markupPath,
+    this.background,
+    this.layerMode,
+    this.layerCount,
+    this.layersJson,
+    this.previewImagePath,
     required this.model,
     required this.status,
     this.errorMessage,
@@ -724,6 +847,21 @@ class ImageRecordsTableData extends DataClass
     }
     if (!nullToAbsent || markupPath != null) {
       map['markup_path'] = Variable<String>(markupPath);
+    }
+    if (!nullToAbsent || background != null) {
+      map['background'] = Variable<String>(background);
+    }
+    if (!nullToAbsent || layerMode != null) {
+      map['layer_mode'] = Variable<String>(layerMode);
+    }
+    if (!nullToAbsent || layerCount != null) {
+      map['layer_count'] = Variable<int>(layerCount);
+    }
+    if (!nullToAbsent || layersJson != null) {
+      map['layers_json'] = Variable<String>(layersJson);
+    }
+    if (!nullToAbsent || previewImagePath != null) {
+      map['preview_image_path'] = Variable<String>(previewImagePath);
     }
     map['model'] = Variable<String>(model);
     map['status'] = Variable<String>(status);
@@ -777,6 +915,21 @@ class ImageRecordsTableData extends DataClass
       markupPath: markupPath == null && nullToAbsent
           ? const Value.absent()
           : Value(markupPath),
+      background: background == null && nullToAbsent
+          ? const Value.absent()
+          : Value(background),
+      layerMode: layerMode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(layerMode),
+      layerCount: layerCount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(layerCount),
+      layersJson: layersJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(layersJson),
+      previewImagePath: previewImagePath == null && nullToAbsent
+          ? const Value.absent()
+          : Value(previewImagePath),
       model: Value(model),
       status: Value(status),
       errorMessage: errorMessage == null && nullToAbsent
@@ -817,6 +970,11 @@ class ImageRecordsTableData extends DataClass
       complexity: serializer.fromJson<String?>(json['complexity']),
       svgOptions: serializer.fromJson<String?>(json['svgOptions']),
       markupPath: serializer.fromJson<String?>(json['markupPath']),
+      background: serializer.fromJson<String?>(json['background']),
+      layerMode: serializer.fromJson<String?>(json['layerMode']),
+      layerCount: serializer.fromJson<int?>(json['layerCount']),
+      layersJson: serializer.fromJson<String?>(json['layersJson']),
+      previewImagePath: serializer.fromJson<String?>(json['previewImagePath']),
       model: serializer.fromJson<String>(json['model']),
       status: serializer.fromJson<String>(json['status']),
       errorMessage: serializer.fromJson<String?>(json['errorMessage']),
@@ -852,6 +1010,11 @@ class ImageRecordsTableData extends DataClass
       'complexity': serializer.toJson<String?>(complexity),
       'svgOptions': serializer.toJson<String?>(svgOptions),
       'markupPath': serializer.toJson<String?>(markupPath),
+      'background': serializer.toJson<String?>(background),
+      'layerMode': serializer.toJson<String?>(layerMode),
+      'layerCount': serializer.toJson<int?>(layerCount),
+      'layersJson': serializer.toJson<String?>(layersJson),
+      'previewImagePath': serializer.toJson<String?>(previewImagePath),
       'model': serializer.toJson<String>(model),
       'status': serializer.toJson<String>(status),
       'errorMessage': serializer.toJson<String?>(errorMessage),
@@ -883,6 +1046,11 @@ class ImageRecordsTableData extends DataClass
     Value<String?> complexity = const Value.absent(),
     Value<String?> svgOptions = const Value.absent(),
     Value<String?> markupPath = const Value.absent(),
+    Value<String?> background = const Value.absent(),
+    Value<String?> layerMode = const Value.absent(),
+    Value<int?> layerCount = const Value.absent(),
+    Value<String?> layersJson = const Value.absent(),
+    Value<String?> previewImagePath = const Value.absent(),
     String? model,
     String? status,
     Value<String?> errorMessage = const Value.absent(),
@@ -917,6 +1085,13 @@ class ImageRecordsTableData extends DataClass
     complexity: complexity.present ? complexity.value : this.complexity,
     svgOptions: svgOptions.present ? svgOptions.value : this.svgOptions,
     markupPath: markupPath.present ? markupPath.value : this.markupPath,
+    background: background.present ? background.value : this.background,
+    layerMode: layerMode.present ? layerMode.value : this.layerMode,
+    layerCount: layerCount.present ? layerCount.value : this.layerCount,
+    layersJson: layersJson.present ? layersJson.value : this.layersJson,
+    previewImagePath: previewImagePath.present
+        ? previewImagePath.value
+        : this.previewImagePath,
     model: model ?? this.model,
     status: status ?? this.status,
     errorMessage: errorMessage.present ? errorMessage.value : this.errorMessage,
@@ -970,6 +1145,19 @@ class ImageRecordsTableData extends DataClass
       markupPath: data.markupPath.present
           ? data.markupPath.value
           : this.markupPath,
+      background: data.background.present
+          ? data.background.value
+          : this.background,
+      layerMode: data.layerMode.present ? data.layerMode.value : this.layerMode,
+      layerCount: data.layerCount.present
+          ? data.layerCount.value
+          : this.layerCount,
+      layersJson: data.layersJson.present
+          ? data.layersJson.value
+          : this.layersJson,
+      previewImagePath: data.previewImagePath.present
+          ? data.previewImagePath.value
+          : this.previewImagePath,
       model: data.model.present ? data.model.value : this.model,
       status: data.status.present ? data.status.value : this.status,
       errorMessage: data.errorMessage.present
@@ -1011,6 +1199,11 @@ class ImageRecordsTableData extends DataClass
           ..write('complexity: $complexity, ')
           ..write('svgOptions: $svgOptions, ')
           ..write('markupPath: $markupPath, ')
+          ..write('background: $background, ')
+          ..write('layerMode: $layerMode, ')
+          ..write('layerCount: $layerCount, ')
+          ..write('layersJson: $layersJson, ')
+          ..write('previewImagePath: $previewImagePath, ')
           ..write('model: $model, ')
           ..write('status: $status, ')
           ..write('errorMessage: $errorMessage, ')
@@ -1042,6 +1235,11 @@ class ImageRecordsTableData extends DataClass
     complexity,
     svgOptions,
     markupPath,
+    background,
+    layerMode,
+    layerCount,
+    layersJson,
+    previewImagePath,
     model,
     status,
     errorMessage,
@@ -1072,6 +1270,11 @@ class ImageRecordsTableData extends DataClass
           other.complexity == this.complexity &&
           other.svgOptions == this.svgOptions &&
           other.markupPath == this.markupPath &&
+          other.background == this.background &&
+          other.layerMode == this.layerMode &&
+          other.layerCount == this.layerCount &&
+          other.layersJson == this.layersJson &&
+          other.previewImagePath == this.previewImagePath &&
           other.model == this.model &&
           other.status == this.status &&
           other.errorMessage == this.errorMessage &&
@@ -1101,6 +1304,11 @@ class ImageRecordsTableCompanion
   final Value<String?> complexity;
   final Value<String?> svgOptions;
   final Value<String?> markupPath;
+  final Value<String?> background;
+  final Value<String?> layerMode;
+  final Value<int?> layerCount;
+  final Value<String?> layersJson;
+  final Value<String?> previewImagePath;
   final Value<String> model;
   final Value<String> status;
   final Value<String?> errorMessage;
@@ -1128,6 +1336,11 @@ class ImageRecordsTableCompanion
     this.complexity = const Value.absent(),
     this.svgOptions = const Value.absent(),
     this.markupPath = const Value.absent(),
+    this.background = const Value.absent(),
+    this.layerMode = const Value.absent(),
+    this.layerCount = const Value.absent(),
+    this.layersJson = const Value.absent(),
+    this.previewImagePath = const Value.absent(),
     this.model = const Value.absent(),
     this.status = const Value.absent(),
     this.errorMessage = const Value.absent(),
@@ -1156,6 +1369,11 @@ class ImageRecordsTableCompanion
     this.complexity = const Value.absent(),
     this.svgOptions = const Value.absent(),
     this.markupPath = const Value.absent(),
+    this.background = const Value.absent(),
+    this.layerMode = const Value.absent(),
+    this.layerCount = const Value.absent(),
+    this.layersJson = const Value.absent(),
+    this.previewImagePath = const Value.absent(),
     required String model,
     required String status,
     this.errorMessage = const Value.absent(),
@@ -1191,6 +1409,11 @@ class ImageRecordsTableCompanion
     Expression<String>? complexity,
     Expression<String>? svgOptions,
     Expression<String>? markupPath,
+    Expression<String>? background,
+    Expression<String>? layerMode,
+    Expression<int>? layerCount,
+    Expression<String>? layersJson,
+    Expression<String>? previewImagePath,
     Expression<String>? model,
     Expression<String>? status,
     Expression<String>? errorMessage,
@@ -1219,6 +1442,11 @@ class ImageRecordsTableCompanion
       if (complexity != null) 'complexity': complexity,
       if (svgOptions != null) 'svg_options': svgOptions,
       if (markupPath != null) 'markup_path': markupPath,
+      if (background != null) 'background': background,
+      if (layerMode != null) 'layer_mode': layerMode,
+      if (layerCount != null) 'layer_count': layerCount,
+      if (layersJson != null) 'layers_json': layersJson,
+      if (previewImagePath != null) 'preview_image_path': previewImagePath,
       if (model != null) 'model': model,
       if (status != null) 'status': status,
       if (errorMessage != null) 'error_message': errorMessage,
@@ -1251,6 +1479,11 @@ class ImageRecordsTableCompanion
     Value<String?>? complexity,
     Value<String?>? svgOptions,
     Value<String?>? markupPath,
+    Value<String?>? background,
+    Value<String?>? layerMode,
+    Value<int?>? layerCount,
+    Value<String?>? layersJson,
+    Value<String?>? previewImagePath,
     Value<String>? model,
     Value<String>? status,
     Value<String?>? errorMessage,
@@ -1279,6 +1512,11 @@ class ImageRecordsTableCompanion
       complexity: complexity ?? this.complexity,
       svgOptions: svgOptions ?? this.svgOptions,
       markupPath: markupPath ?? this.markupPath,
+      background: background ?? this.background,
+      layerMode: layerMode ?? this.layerMode,
+      layerCount: layerCount ?? this.layerCount,
+      layersJson: layersJson ?? this.layersJson,
+      previewImagePath: previewImagePath ?? this.previewImagePath,
       model: model ?? this.model,
       status: status ?? this.status,
       errorMessage: errorMessage ?? this.errorMessage,
@@ -1346,6 +1584,21 @@ class ImageRecordsTableCompanion
     if (markupPath.present) {
       map['markup_path'] = Variable<String>(markupPath.value);
     }
+    if (background.present) {
+      map['background'] = Variable<String>(background.value);
+    }
+    if (layerMode.present) {
+      map['layer_mode'] = Variable<String>(layerMode.value);
+    }
+    if (layerCount.present) {
+      map['layer_count'] = Variable<int>(layerCount.value);
+    }
+    if (layersJson.present) {
+      map['layers_json'] = Variable<String>(layersJson.value);
+    }
+    if (previewImagePath.present) {
+      map['preview_image_path'] = Variable<String>(previewImagePath.value);
+    }
     if (model.present) {
       map['model'] = Variable<String>(model.value);
     }
@@ -1400,6 +1653,11 @@ class ImageRecordsTableCompanion
           ..write('complexity: $complexity, ')
           ..write('svgOptions: $svgOptions, ')
           ..write('markupPath: $markupPath, ')
+          ..write('background: $background, ')
+          ..write('layerMode: $layerMode, ')
+          ..write('layerCount: $layerCount, ')
+          ..write('layersJson: $layersJson, ')
+          ..write('previewImagePath: $previewImagePath, ')
           ..write('model: $model, ')
           ..write('status: $status, ')
           ..write('errorMessage: $errorMessage, ')
@@ -2076,6 +2334,11 @@ typedef $$ImageRecordsTableTableCreateCompanionBuilder =
       Value<String?> complexity,
       Value<String?> svgOptions,
       Value<String?> markupPath,
+      Value<String?> background,
+      Value<String?> layerMode,
+      Value<int?> layerCount,
+      Value<String?> layersJson,
+      Value<String?> previewImagePath,
       required String model,
       required String status,
       Value<String?> errorMessage,
@@ -2105,6 +2368,11 @@ typedef $$ImageRecordsTableTableUpdateCompanionBuilder =
       Value<String?> complexity,
       Value<String?> svgOptions,
       Value<String?> markupPath,
+      Value<String?> background,
+      Value<String?> layerMode,
+      Value<int?> layerCount,
+      Value<String?> layersJson,
+      Value<String?> previewImagePath,
       Value<String> model,
       Value<String> status,
       Value<String?> errorMessage,
@@ -2249,6 +2517,31 @@ class $$ImageRecordsTableTableFilterComposer
 
   ColumnFilters<String> get markupPath => $composableBuilder(
     column: $table.markupPath,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get background => $composableBuilder(
+    column: $table.background,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get layerMode => $composableBuilder(
+    column: $table.layerMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get layerCount => $composableBuilder(
+    column: $table.layerCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get layersJson => $composableBuilder(
+    column: $table.layersJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get previewImagePath => $composableBuilder(
+    column: $table.previewImagePath,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2414,6 +2707,31 @@ class $$ImageRecordsTableTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get background => $composableBuilder(
+    column: $table.background,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get layerMode => $composableBuilder(
+    column: $table.layerMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get layerCount => $composableBuilder(
+    column: $table.layerCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get layersJson => $composableBuilder(
+    column: $table.layersJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get previewImagePath => $composableBuilder(
+    column: $table.previewImagePath,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get model => $composableBuilder(
     column: $table.model,
     builder: (column) => ColumnOrderings(column),
@@ -2537,6 +2855,29 @@ class $$ImageRecordsTableTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get background => $composableBuilder(
+    column: $table.background,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get layerMode =>
+      $composableBuilder(column: $table.layerMode, builder: (column) => column);
+
+  GeneratedColumn<int> get layerCount => $composableBuilder(
+    column: $table.layerCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get layersJson => $composableBuilder(
+    column: $table.layersJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get previewImagePath => $composableBuilder(
+    column: $table.previewImagePath,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get model =>
       $composableBuilder(column: $table.model, builder: (column) => column);
 
@@ -2649,6 +2990,11 @@ class $$ImageRecordsTableTableTableManager
                 Value<String?> complexity = const Value.absent(),
                 Value<String?> svgOptions = const Value.absent(),
                 Value<String?> markupPath = const Value.absent(),
+                Value<String?> background = const Value.absent(),
+                Value<String?> layerMode = const Value.absent(),
+                Value<int?> layerCount = const Value.absent(),
+                Value<String?> layersJson = const Value.absent(),
+                Value<String?> previewImagePath = const Value.absent(),
                 Value<String> model = const Value.absent(),
                 Value<String> status = const Value.absent(),
                 Value<String?> errorMessage = const Value.absent(),
@@ -2676,6 +3022,11 @@ class $$ImageRecordsTableTableTableManager
                 complexity: complexity,
                 svgOptions: svgOptions,
                 markupPath: markupPath,
+                background: background,
+                layerMode: layerMode,
+                layerCount: layerCount,
+                layersJson: layersJson,
+                previewImagePath: previewImagePath,
                 model: model,
                 status: status,
                 errorMessage: errorMessage,
@@ -2705,6 +3056,11 @@ class $$ImageRecordsTableTableTableManager
                 Value<String?> complexity = const Value.absent(),
                 Value<String?> svgOptions = const Value.absent(),
                 Value<String?> markupPath = const Value.absent(),
+                Value<String?> background = const Value.absent(),
+                Value<String?> layerMode = const Value.absent(),
+                Value<int?> layerCount = const Value.absent(),
+                Value<String?> layersJson = const Value.absent(),
+                Value<String?> previewImagePath = const Value.absent(),
                 required String model,
                 required String status,
                 Value<String?> errorMessage = const Value.absent(),
@@ -2732,6 +3088,11 @@ class $$ImageRecordsTableTableTableManager
                 complexity: complexity,
                 svgOptions: svgOptions,
                 markupPath: markupPath,
+                background: background,
+                layerMode: layerMode,
+                layerCount: layerCount,
+                layersJson: layersJson,
+                previewImagePath: previewImagePath,
                 model: model,
                 status: status,
                 errorMessage: errorMessage,

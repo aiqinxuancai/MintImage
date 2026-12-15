@@ -2,8 +2,9 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart';
 
-import '../models/image_record.dart';
 import '../models/generation_request.dart';
+import '../models/image_layer.dart';
+import '../models/image_record.dart';
 import 'app_database.dart';
 
 class ImageRecordDao {
@@ -83,6 +84,11 @@ class ImageRecordDao {
         row.svgOptions == null ? null : jsonDecode(row.svgOptions!),
       ),
       markupPath: row.markupPath,
+      background: row.background ?? 'auto',
+      layerMode: row.layerMode ?? 'none',
+      layerCount: row.layerCount,
+      layers: decodeImageLayers(row.layersJson),
+      previewImagePath: row.previewImagePath,
       model: row.model,
       status: ImageRecordStatus.fromStorageValue(row.status),
       errorMessage: row.errorMessage,
@@ -117,6 +123,13 @@ class ImageRecordDao {
             : jsonEncode(record.svgOptions!.toJson()),
       ),
       markupPath: Value(record.markupPath),
+      background: Value(record.background),
+      layerMode: Value(record.layerMode),
+      layerCount: Value(record.layerCount),
+      layersJson: Value(
+        record.layers.isEmpty ? null : encodeImageLayers(record.layers),
+      ),
+      previewImagePath: Value(record.previewImagePath),
       model: Value(record.model),
       status: Value(record.status.storageValue),
       errorMessage: Value(record.errorMessage),

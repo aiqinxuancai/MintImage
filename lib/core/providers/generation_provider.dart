@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' show Ref;
@@ -6,8 +7,10 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:uuid/uuid.dart';
 
 import '../api/openai_client.dart';
+import '../models/gemini_banana_models.dart';
 import '../models/generation_request.dart';
 import '../models/generation_result.dart';
+import '../models/image_layer.dart';
 import '../models/image_record.dart';
 import '../models/settings_model.dart';
 import 'app_providers.dart';
@@ -48,6 +51,8 @@ class GenerationController extends StateNotifier<GenerationState> {
   GenerationController(this._ref) : super(const GenerationState());
 
   final Ref _ref;
+  final _layerRevisions = <String, int>{};
+  final _layerWrites = <String, Future<void>>{};
   final Map<String, CancelToken> _cancelTokens = {};
   final Set<String> _deletedRequestIds = <String>{};
 
@@ -61,9 +66,15 @@ class GenerationController extends StateNotifier<GenerationState> {
       throw const ApiException('当前 API 配置不存在，请重新选择。');
     }
 
-    final validation = request.validate(
-      usesResponsesApi: profile.apiMode == ImageGenerationApiMode.responses,
-    );
+    final validation =
+        request.validate(apiMode: profile.apiMode) ??
+        (profile.apiMode == ImageGenerationApiMode.gemini
+            ? validateGeminiModelCapabilities(
+                request: request,
+                model: profile.model,
+                thinkingLevel: profile.geminiThinkingLevel,
+              )
+            : null);
     if (validation != null) throw ApiException(validation);
     final records = List.generate(
       request.count,
@@ -115,27 +126,117 @@ class GenerationController extends StateNotifier<GenerationState> {
   }
 
   Future<void> _submitFromRecord(ImageRecord record) async {
-    final apiProfileId = _ref.read(settingsProvider).activeProfileId;
-    final isAutoSize = record.width == 0 || record.height == 0;
-
-    await submit(
-      GenerationRequest(
-        prompt: record.prompt,
-        imagePaths: record.sourceAttachmentPaths,
-        sizePreset: isAutoSize ? SizePreset.auto : SizePreset.custom,
-        customWidth: record.width,
-        customHeight: record.height,
-        quality: ImageQuality.fromApiValue(record.quality),
-        outputFormat: ImageOutputFormat.fromApiValue(record.outputFormat),
-        frameCount: record.frameCount,
-        frameDurationMs: record.frameDurationMs,
-        svgOptions: record.svgOptions,
-        markupPath: record.markupPath,
-        complexity: ImageComplexity.fromApiValue(record.complexity),
-        count: 1,
-        apiProfileId: apiProfileId,
-      ),
+    final settings = _ref.read(settingsProvider);
+    final layerMode = ImageLayerMode.fromStorageValue(record.layerMode);
+    final request = GenerationRequest(
+      prompt: record.prompt,
+      imagePaths: record.sourceAttachmentPaths,
+      sizePreset: SizePreset.matchingDimensions(record.width, record.height),
+      customWidth: record.width,
+      customHeight: record.height,
+      quality: ImageQuality.fromApiValue(record.quality),
+      outputFormat: ImageOutputFormat.fromApiValue(record.outputFormat),
+      background: layerMode == ImageLayerMode.raster
+          ? ImageBackground.auto
+          : ImageBackground.fromApiValue(record.background),
+      layerMode: layerMode,
+      layerCount: record.layerCount,
+      frameCount: record.frameCount,
+      frameDurationMs: record.frameDurationMs,
+      svgOptions: record.svgOptions,
+      markupPath: record.markupPath,
+      complexity: ImageComplexity.fromApiValue(record.complexity),
+      count: 1,
+      apiProfileId: settings.activeProfileId,
     );
+    if (request.layerMode == ImageLayerMode.none) return submit(request);
+    bool compatible(ApiProfile profile) =>
+        profile.apiMode == ImageGenerationApiMode.gemini &&
+        profile.apiKey.trim().isNotEmpty &&
+        validateGeminiModelCapabilities(
+              request: request,
+              model: profile.model,
+              thinkingLevel: profile.geminiThinkingLevel,
+            ) ==
+            null;
+    if (compatible(settings.activeProfile)) return submit(request);
+    final original = settings.profileById(record.apiProfileId);
+    final candidates = settings.profiles.where(compatible).toList();
+    final profile = original != null && compatible(original)
+        ? original
+        : candidates.length == 1
+        ? candidates.single
+        : null;
+    if (profile == null) {
+      throw const ApiException(
+        '请先在设置中选择已填写密钥且支持分层的 Gemini 配置（gemini-nano-banana-3）。',
+      );
+    }
+    await submit(request.copyWith(apiProfileId: profile.id));
+  }
+
+  Future<void> updateRecordLayers(
+    String recordId,
+    List<ImageLayer> layers,
+  ) async {
+    final record = _recordById(recordId);
+    if (record == null) return;
+    final revision = (_layerRevisions[recordId] ?? 0) + 1;
+    _layerRevisions[recordId] = revision;
+    final snapshot = List<ImageLayer>.unmodifiable(layers);
+    final storage = _ref.read(imageStorageServiceProvider);
+    final list = _ref.read(imageListProvider.notifier);
+    final composite = record.isRasterLayered
+        ? await storage.writeRasterComposite(recordId, revision, snapshot)
+        : null;
+    // Encoding may finish out of order. Serialize only the database commits.
+    final previous = _layerWrites[recordId];
+    final done = Completer<void>();
+    _layerWrites[recordId] = done.future;
+    var committed = false;
+    try {
+      await previous;
+      if (!mounted || _layerRevisions[recordId] != revision) return;
+      final current = _recordById(recordId);
+      if (current == null) return;
+      await list.upsert(
+        current.copyWith(layers: snapshot, resultImagePath: composite?.path),
+      );
+      committed = true;
+      final old = current.resultImagePath;
+      if (composite != null &&
+          old != null &&
+          old != composite.path &&
+          ![
+            ...current.layers,
+            ...snapshot,
+          ].any((layer) => layer.filePath == old) &&
+          File(old).parent.path == composite.parent.path &&
+          !_ref
+              .read(imageListProvider)
+              .any(
+                (r) =>
+                    r.resultImagePath == old ||
+                    r.previewImagePath == old ||
+                    r.markupPath == old ||
+                    r.sourceAttachmentPaths.contains(old) ||
+                    r.layers.any((layer) => layer.filePath == old),
+              )) {
+        await _removeComposite(File(old));
+      }
+    } finally {
+      done.complete();
+      if (_layerWrites[recordId] == done.future) _layerWrites.remove(recordId);
+      if (!committed && composite != null) await _removeComposite(composite);
+    }
+  }
+
+  Future<void> _removeComposite(File file) async {
+    try {
+      await file.delete();
+    } on FileSystemException {
+      // Storage cleanup can reclaim an old composite still open in a viewer.
+    }
   }
 
   void cancel(String recordId) {
@@ -196,7 +297,7 @@ class GenerationController extends StateNotifier<GenerationState> {
     final stopwatch = Stopwatch()..start();
 
     try {
-      final result = request.hasAttachments
+      final results = request.hasAttachments
           ? await _generateEditResult(
               request,
               profile,
@@ -212,7 +313,10 @@ class GenerationController extends StateNotifier<GenerationState> {
               cancelToken: cancelToken,
             );
 
-      if (!result.hasImageData) {
+      final layered = request.layerMode != ImageLayerMode.none;
+      if (results.isEmpty ||
+          !results.first.hasImageData ||
+          (layered && results.any((r) => !r.hasImageData))) {
         throw const ApiException('接口已返回成功，但没有可展示的图片数据。');
       }
 
@@ -220,11 +324,18 @@ class GenerationController extends StateNotifier<GenerationState> {
         return;
       }
 
-      final storedImage = await storage.storeResult(
-        record.id,
-        result,
-        fileExtension: request.outputFormat.fileExtension,
-      );
+      final result = results.first;
+      final storedImage = layered
+          ? await storage.storeLayeredResults(
+              record.id,
+              results,
+              layerMode: request.layerMode,
+            )
+          : await storage.storeResult(
+              record.id,
+              result,
+              fileExtension: request.outputFormat.fileExtension,
+            );
       stopwatch.stop();
 
       if (_isRecordCancelled(record.id) || _isRecordDeleted(record.id)) {
@@ -237,8 +348,14 @@ class GenerationController extends StateNotifier<GenerationState> {
         resultImagePath: storedImage.localPath,
         resultImageUrl: storedImage.imageUrl,
         outputFormat: storedImage.outputFormat,
-        resultB64: result.b64Json,
-        rawApiResponseValue: result.rawResponseValue,
+        background: request.background.apiValue,
+        layerMode: storedImage.layerMode.storageValue,
+        clearLayerCount: storedImage.layerMode != ImageLayerMode.raster,
+        layerCount: request.layerCount,
+        layers: storedImage.layers,
+        previewImagePath: storedImage.previewImagePath,
+        resultB64: layered ? null : result.b64Json,
+        rawApiResponseValue: layered ? null : result.rawResponseValue,
         durationMs: stopwatch.elapsedMilliseconds,
         clearErrorMessage: true,
         usedSingleImageFallback: result.retriedWithSingleImage,
@@ -325,7 +442,7 @@ class GenerationController extends StateNotifier<GenerationState> {
     }
   }
 
-  Future<GenerationResult> _generateTextResult(
+  Future<List<GenerationResult>> _generateTextResult(
     GenerationRequest request,
     ApiProfile profile, {
     required String? responseFormat,
@@ -341,10 +458,10 @@ class GenerationController extends StateNotifier<GenerationState> {
           timeoutSeconds: timeoutSeconds,
           cancelToken: cancelToken,
         );
-    return results.first;
+    return results;
   }
 
-  Future<GenerationResult> _generateEditResult(
+  Future<List<GenerationResult>> _generateEditResult(
     GenerationRequest request,
     ApiProfile profile, {
     required String? responseFormat,
@@ -361,13 +478,15 @@ class GenerationController extends StateNotifier<GenerationState> {
         timeoutSeconds: timeoutSeconds,
         cancelToken: cancelToken,
       );
-      return results.first;
+      return results;
     } on MissingImageDataException {
       // The server accepted the multi-image request and may have billed it;
       // retrying with one image would bill again for a different result.
       rethrow;
-    } on ApiException {
-      if (request.imagePaths.length <= 1) {
+    } on ApiException catch (error) {
+      if (request.imagePaths.length <= 1 ||
+          profile.apiMode == ImageGenerationApiMode.gemini ||
+          (error.statusCode != 400 && error.statusCode != 422)) {
         rethrow;
       }
 
@@ -378,7 +497,10 @@ class GenerationController extends StateNotifier<GenerationState> {
         timeoutSeconds: timeoutSeconds,
         cancelToken: cancelToken,
       );
-      return fallbackResults.first.copyWith(retriedWithSingleImage: true);
+      return [
+        for (final result in fallbackResults)
+          result.copyWith(retriedWithSingleImage: true),
+      ];
     }
   }
 

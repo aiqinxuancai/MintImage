@@ -10,6 +10,7 @@ import '../../core/providers/generation_provider.dart';
 import '../../core/providers/settings_provider.dart';
 import '../../core/services/image_clipboard_service.dart';
 import '../../shared/theme.dart';
+import '../../shared/widgets/checkerboard_background.dart';
 import '../../shared/widgets/record_svg_image.dart';
 import 'image_preview_page.dart';
 
@@ -22,6 +23,11 @@ class ImageCell extends ConsumerWidget {
     this.previewInitialIndex,
     required this.onReusePrompt,
     required this.onReuseEdit,
+    this.onCutout,
+    this.onDecomposeLayers,
+    this.onEditLayerPath,
+    this.onCutoutLayerPath,
+    this.onCutoutRecord,
     required this.onRegenerate,
     required this.onRetry,
     required this.onCancel,
@@ -41,6 +47,11 @@ class ImageCell extends ConsumerWidget {
   final int? previewInitialIndex;
   final VoidCallback onReusePrompt;
   final VoidCallback onReuseEdit;
+  final VoidCallback? onCutout;
+  final VoidCallback? onDecomposeLayers;
+  final ValueChanged<String>? onEditLayerPath;
+  final ValueChanged<String>? onCutoutLayerPath;
+  final ValueChanged<ImageRecord>? onCutoutRecord;
   final VoidCallback onRegenerate;
   final VoidCallback onRetry;
   final VoidCallback onCancel;
@@ -96,6 +107,11 @@ class ImageCell extends ConsumerWidget {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
+                      if (record.isTransparentBackground ||
+                          record.isRasterLayered)
+                        const CheckerboardBackground(
+                          style: CheckerboardStyle.light,
+                        ),
                       Hero(tag: 'image-${record.id}', child: _buildImage()),
                       Positioned(
                         top: 6,
@@ -115,6 +131,18 @@ class ImageCell extends ConsumerWidget {
                         bottom: 6,
                         child: _MetaOverlay(
                           chips: [
+                            if (record.hasLayers || record.isSvgLayered)
+                              _OverlayChip(
+                                icon: Icons.layers_rounded,
+                                label: record.isSvgLayered
+                                    ? 'SVG 分层'
+                                    : '${record.layers.length} 层',
+                              ),
+                            if (record.isTransparentBackground)
+                              const _OverlayChip(
+                                icon: Icons.grid_on_rounded,
+                                label: '透明',
+                              ),
                             _OverlayChip(
                               icon: Icons.aspect_ratio_rounded,
                               label: record.sizeLabel,
@@ -226,7 +254,16 @@ class ImageCell extends ConsumerWidget {
       return const _LoadingThumb();
     }
 
-    if (record.isSvg) {
+    final preview = record.previewImagePath;
+    if (record.isSvgLayered && preview != null && File(preview).existsSync()) {
+      return Image.file(
+        File(preview),
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) =>
+            RecordSvgImage(record: record, fit: BoxFit.cover),
+      );
+    }
+    if (record.isSvg || record.isSvgLayered) {
       return RecordSvgImage(record: record, fit: BoxFit.cover);
     }
     if (record.resultImagePath != null &&
@@ -294,6 +331,19 @@ class ImageCell extends ConsumerWidget {
           builder: (_) => ImagePreviewPage(
             record: record,
             records: records,
+            onEditLayerPath: onEditLayerPath,
+            onCutoutLayerPath: onCutoutLayerPath,
+            onCutoutRecord:
+                onCutoutRecord ??
+                (onCutout == null
+                    ? null
+                    : (item) {
+                        if (item.id == record.id) {
+                          onCutout!();
+                        } else if (item.resultImagePath != null) {
+                          onCutoutLayerPath?.call(item.resultImagePath!);
+                        }
+                      }),
             initialIndex: resolvedInitialIndex < 0 ? 0 : resolvedInitialIndex,
           ),
         ),
@@ -304,6 +354,7 @@ class ImageCell extends ConsumerWidget {
   Future<void> _showActions(BuildContext context) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final canEdit = record.status == ImageRecordStatus.done;
+    final canProcess = canEdit && !record.isSvg && !record.isSvgLayered;
     final pageContext = context;
 
     await showModalBottomSheet<void>(
@@ -340,6 +391,24 @@ class ImageCell extends ConsumerWidget {
                     onTap: () {
                       Navigator.of(sheetContext).pop();
                       onReuseEdit();
+                    },
+                  ),
+                if (canProcess && onCutout != null)
+                  ListTile(
+                    leading: const Icon(Icons.content_cut_rounded),
+                    title: const Text('一键抠图'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      onCutout!();
+                    },
+                  ),
+                if (canProcess && onDecomposeLayers != null)
+                  ListTile(
+                    leading: const Icon(Icons.layers_rounded),
+                    title: const Text('拆分为图层 (Banana 3)'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      onDecomposeLayers!();
                     },
                   ),
                 if (_canAppendCurrentImageToAttachments)
@@ -700,7 +769,10 @@ class _ActualImageSizeChip extends StatelessWidget {
       return null;
     }
 
-    if (record.isSvg) {
+    final preview = record.previewImagePath;
+    final usePreview =
+        record.isSvgLayered && preview != null && File(preview).existsSync();
+    if (record.isSvg && !usePreview) {
       try {
         final size = await svgSizeForRecord(record);
         return size == null
@@ -710,7 +782,7 @@ class _ActualImageSizeChip extends StatelessWidget {
         return null;
       }
     }
-    final provider = _imageProvider();
+    final provider = usePreview ? FileImage(File(preview)) : _imageProvider();
     if (provider == null) {
       return null;
     }

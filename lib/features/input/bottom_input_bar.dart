@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api/openai_client.dart';
 import '../../core/api/prompt_optimization_api.dart';
+import '../../core/models/gemini_banana_models.dart';
 import '../../core/models/generation_request.dart';
 import '../../core/models/image_record.dart';
 import '../../core/models/settings_model.dart';
@@ -24,11 +25,14 @@ import 'markup_editor.dart';
 import 'prompt_editor_page.dart';
 import 'quality_selector.dart';
 import 'quantity_selector.dart';
+import 'size_picker_modal.dart' show validateImagesDimensions;
 import 'size_selector.dart';
 import '../settings/prompt_optimization_profile_edit_page.dart';
 
 const double _primaryInputHeight = 40;
 const double _promptOptimizeButtonSize = 28;
+
+enum _QuickAction { cutout, decompose }
 
 class BottomInputBar extends ConsumerStatefulWidget {
   const BottomInputBar({
@@ -55,6 +59,9 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
   SizePreset _sizePreset = SizePreset.auto;
   ImageQuality _quality = ImageQuality.auto;
   ImageOutputFormat _outputFormat = ImageOutputFormat.png;
+  ImageBackground _background = ImageBackground.auto;
+  ImageLayerMode _layerMode = ImageLayerMode.none;
+  int? _layerCount;
   int _frameCount = 9;
   int _frameDurationMs = 200;
   ImageComplexity? _complexity;
@@ -88,12 +95,19 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
   @override
   void initState() {
     super.initState();
-    final settings = ref.read(settingsProvider);
+    _restoreOptions(ref.read(settingsProvider));
+  }
+
+  void _restoreOptions(SettingsModel settings) {
     _sizePreset = settings.lastSizePreset;
     _customWidth = settings.lastCustomWidth;
     _customHeight = settings.lastCustomHeight;
+    _normalizeSize(settings.activeProfile);
     _quality = settings.lastQuality;
     _outputFormat = settings.lastOutputFormat;
+    _background = settings.lastBackground;
+    _layerMode = settings.lastLayerMode;
+    _layerCount = settings.lastLayerCount;
     _frameCount = settings.lastFrameCount;
     _frameDurationMs = settings.lastFrameDurationMs;
     _complexity = settings.lastComplexity;
@@ -159,6 +173,28 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
           ? record.sourceAttachmentPaths
           : [record.resultImagePath!],
     );
+  }
+
+  Future<void> prefillForLayerEdit(
+    String layerFilePath, {
+    String prompt = '',
+  }) async {
+    final attachment = await PickedAttachment.fromExistingPath(layerFilePath);
+    if (!mounted) return;
+    if (attachment == null) {
+      _showMessage('图层文件不存在，无法改图。');
+      return;
+    }
+    prefillPrompt(prompt);
+    setState(() {
+      _markupPath = null;
+      _outputFormat = ImageOutputFormat.png;
+      _background = ImageBackground.auto;
+      _layerMode = ImageLayerMode.none;
+      _layerCount = null;
+    });
+    _setAttachments([attachment]);
+    _persistLastGenerationOptions();
   }
 
   Future<bool> appendImageFromRecord(ImageRecord record) async {
@@ -236,16 +272,15 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     widget.onAttachmentCountChanged?.call(_attachments.length);
   }
 
-  SizePreset _matchingSizePreset(int width, int height) {
-    if (width == 0 || height == 0) return SizePreset.auto;
-    return SizePreset.values.firstWhere(
-      (preset) =>
-          preset != SizePreset.custom &&
-          preset != SizePreset.auto &&
-          preset.width == width &&
-          preset.height == height,
-      orElse: () => SizePreset.custom,
-    );
+  bool get _geminiOnlySize =>
+      _sizePreset == SizePreset.custom &&
+      validateImagesDimensions(_customWidth, _customHeight) != null;
+
+  void _normalizeSize(ApiProfile profile) {
+    if (profile.apiMode != ImageGenerationApiMode.gemini && _geminiOnlySize) {
+      _sizePreset = SizePreset.auto;
+      _customWidth = _customHeight = 0;
+    }
   }
 
   void _applyGenerationOptionsFromRecord(ImageRecord record) {
@@ -254,11 +289,15 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     }
 
     setState(() {
-      _sizePreset = _matchingSizePreset(record.width, record.height);
+      _sizePreset = SizePreset.matchingDimensions(record.width, record.height);
       _customWidth = record.width;
       _customHeight = record.height;
+      _normalizeSize(ref.read(settingsProvider).activeProfile);
       _quality = ImageQuality.fromApiValue(record.quality);
       _outputFormat = ImageOutputFormat.fromApiValue(record.outputFormat);
+      _background = ImageBackground.fromApiValue(record.background);
+      _layerMode = ImageLayerMode.fromStorageValue(record.layerMode);
+      _layerCount = record.layerCount;
       _frameCount = record.frameCount;
       _frameDurationMs = record.frameDurationMs;
       _complexity = ImageComplexity.fromApiValue(record.complexity);
@@ -278,6 +317,9 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
             customHeight: _customHeight,
             quality: _quality,
             outputFormat: _outputFormat,
+            background: _background,
+            layerMode: _layerMode,
+            layerCount: _layerCount,
             frameCount: _frameCount,
             frameDurationMs: _frameDurationMs,
             complexity: _complexity,
@@ -286,9 +328,30 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     );
   }
 
+  bool _supportsComplexity(ApiProfile profile) =>
+      profile.apiMode != ImageGenerationApiMode.responses &&
+      profile.apiMode != ImageGenerationApiMode.gemini;
+
+  ImageOutputFormat _formatFor(ApiProfile profile) {
+    // Keep the original selection when temporarily sending via another profile.
+    if (profile.apiMode != ImageGenerationApiMode.gemini &&
+        _layerMode == ImageLayerMode.svg) {
+      return ImageOutputFormat.png;
+    }
+    if (profile.apiMode == ImageGenerationApiMode.gemini &&
+        (_outputFormat == ImageOutputFormat.gif ||
+            (_outputFormat == ImageOutputFormat.svg &&
+                _layerMode != ImageLayerMode.svg))) {
+      return ImageOutputFormat.png;
+    }
+    return _outputFormat;
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
+    // A backup restore can replace the options while Home remains mounted.
+    ref.listen(settingsProvider, (_, next) => _restoreOptions(next));
     final activeProfile = settings.activeProfile;
     final hasApiKey = activeProfile.apiKey.trim().isNotEmpty;
     final otherProfiles = settings.profiles
@@ -398,7 +461,7 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
                               ]);
                             },
                           ),
-                          _markupControl(activeProfile),
+                          _attachmentActions(activeProfile),
                         ],
                         const SizedBox(height: 6),
                         Flexible(
@@ -562,14 +625,17 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     SizeSelector(
+                                      apiMode: activeProfile.apiMode,
+                                      model: activeProfile.model,
                                       currentWidth: _customWidth,
                                       currentHeight: _customHeight,
                                       onSizeSelected: (width, height) {
                                         setState(() {
-                                          _sizePreset = _matchingSizePreset(
-                                            width,
-                                            height,
-                                          );
+                                          _sizePreset =
+                                              SizePreset.matchingDimensions(
+                                                width,
+                                                height,
+                                              );
                                           _customWidth = width;
                                           _customHeight = height;
                                         });
@@ -580,9 +646,9 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
                                     QualitySelector(
                                       selectedQuality: _quality,
                                       selectedComplexity: _complexity,
-                                      showComplexity:
-                                          activeProfile.apiMode !=
-                                          ImageGenerationApiMode.responses,
+                                      showComplexity: _supportsComplexity(
+                                        activeProfile,
+                                      ),
                                       onSelected: (options) {
                                         setState(() {
                                           _quality = options.quality;
@@ -593,17 +659,27 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
                                     ),
                                     const SizedBox(width: 6),
                                     ImageFormatSelector(
-                                      selectedFormat: _outputFormat,
+                                      selectedFormat: _formatFor(activeProfile),
+                                      apiMode: activeProfile.apiMode,
+                                      background: _background,
+                                      layerMode: _layerMode,
+                                      layerCount: _layerCount,
                                       frameCount: _frameCount,
                                       frameDurationMs: _frameDurationMs,
                                       svgOptions: _svgOptions,
                                       onSelected: (options) {
                                         setState(() {
                                           _outputFormat = options.format;
+                                          _background = options.background;
+                                          _layerMode = options.layerMode;
+                                          _layerCount = options.layerCount;
                                           _frameCount = options.frameCount;
                                           _frameDurationMs =
                                               options.frameDurationMs;
-                                          _svgOptions = options.svgOptions;
+                                          if (activeProfile.apiMode !=
+                                              ImageGenerationApiMode.gemini) {
+                                            _svgOptions = options.svgOptions;
+                                          }
                                         });
                                         _persistLastGenerationOptions();
                                       },
@@ -652,66 +728,87 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     );
   }
 
-  Widget _markupControl(ApiProfile profile) {
-    final usesResponses = profile.apiMode == ImageGenerationApiMode.responses;
-    final unsupported = usesResponses || profile.isOpenRouterImages;
-    if (unsupported && _markupPath == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Row(
-        children: [
-          Flexible(
-            child: Tooltip(
-              message: usesResponses
-                  ? '已选标注图需要切换到 Images API 后发送'
-                  : unsupported
-                  ? 'OpenRouter 不支持标注引导，请移除标注图或切换服务商'
-                  : '在第一张参考图上圈选、涂画修改意图。需要支持 markup 的模型与服务商。',
-              child: TextButton.icon(
-                key: const Key('markup-editor-button'),
-                onPressed: _submitting || _pickingMarkup || unsupported
-                    ? null
-                    : _pickMarkup,
-                icon: Icon(
-                  _markupPath == null
-                      ? Icons.draw_outlined
-                      : Icons.layers_outlined,
-                  size: 16,
-                ),
-                label: Text(
-                  _pickingMarkup
-                      ? '编辑标注中…'
-                      : _markupPath == null
-                      ? '绘制标注'
-                      : usesResponses
-                      ? '标注图 · 需 Images API'
-                      : unsupported
-                      ? '标注图 · OpenRouter 不支持'
-                      : '编辑标注 · 第一张参考图',
-                  overflow: TextOverflow.ellipsis,
-                ),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  textStyle: const TextStyle(fontSize: 11),
-                ),
+  Widget _attachmentActions(ApiProfile profile) {
+    final gemini = profile.apiMode == ImageGenerationApiMode.gemini;
+    final supportsMarkup =
+        gemini ||
+        (profile.apiMode != ImageGenerationApiMode.responses &&
+            !profile.isOpenRouterImages);
+    final busy = _submitting || _optimizingPrompt || _pickingMarkup;
+    final enabled = !busy && profile.apiKey.trim().isNotEmpty;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: TextButtonTheme(
+          data: TextButtonThemeData(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              textStyle: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
-          if (_markupPath != null)
-            IconButton(
-              key: const Key('markup-remove-button'),
-              tooltip: '移除标注图',
-              onPressed: _submitting
-                  ? null
-                  : () => setState(() => _markupPath = null),
-              icon: const Icon(Icons.close_rounded, size: 15),
-              visualDensity: VisualDensity.compact,
-            ),
-        ],
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (supportsMarkup || _markupPath != null)
+                Tooltip(
+                  message: supportsMarkup
+                      ? '在第一张参考图上圈选改图或抠图区域。Images API 使用 markup，Gemini 同时接收原图和标注引导图。'
+                      : '请移除标注图或切换到支持标注的 Images API 或 Gemini API',
+                  child: TextButton.icon(
+                    key: const Key('markup-editor-button'),
+                    onPressed: busy || !supportsMarkup ? null : _pickMarkup,
+                    icon: Icon(
+                      _markupPath == null
+                          ? Icons.draw_outlined
+                          : Icons.layers_outlined,
+                      size: 16,
+                    ),
+                    label: Text(
+                      _pickingMarkup
+                          ? '编辑标注中…'
+                          : _markupPath == null
+                          ? '绘制标注'
+                          : supportsMarkup
+                          ? '编辑标注'
+                          : '不支持标注',
+                    ),
+                  ),
+                ),
+              if (_markupPath != null)
+                IconButton(
+                  key: const Key('markup-remove-button'),
+                  tooltip: '移除标注图',
+                  onPressed: busy
+                      ? null
+                      : () => setState(() => _markupPath = null),
+                  icon: const Icon(Icons.close_rounded, size: 15),
+                  visualDensity: VisualDensity.compact,
+                ),
+              TextButton.icon(
+                key: const Key('quick-cutout-button'),
+                onPressed: enabled
+                    ? () => _submit(action: _QuickAction.cutout)
+                    : null,
+                icon: const Icon(Icons.content_cut_rounded, size: 16),
+                label: const Text('一键抠图'),
+              ),
+              if (gemini)
+                TextButton.icon(
+                  key: const Key('quick-decompose-button'),
+                  onPressed: enabled
+                      ? () => _submit(action: _QuickAction.decompose)
+                      : null,
+                  icon: const Icon(Icons.layers_rounded, size: 16),
+                  label: const Text('一键拆层'),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -919,7 +1016,7 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     }
   }
 
-  Future<void> _submit({String? apiProfileId}) async {
+  Future<void> _submit({String? apiProfileId, _QuickAction? action}) async {
     if (_submitting || _optimizingPrompt || _pickingMarkup) {
       return;
     }
@@ -927,7 +1024,15 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     final settings = ref.read(settingsProvider);
     final selectedProfileId = apiProfileId ?? settings.activeProfileId;
     final activeProfile = settings.profileById(selectedProfileId);
-    final prompt = _promptController.text.trim();
+    final text = _promptController.text.trim();
+    final prompt = switch (action) {
+      _QuickAction.cutout => buildCutoutPrompt(
+        userPrompt: text,
+        hasMarkup: _markupPath != null,
+      ),
+      _QuickAction.decompose => text.isEmpty ? '将画面拆分为独立透明图层' : text,
+      null => text,
+    };
 
     if (activeProfile == null) {
       _showMessage('当前 API 配置不存在，请重新选择。');
@@ -949,30 +1054,54 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
     });
 
     try {
+      final gemini = activeProfile.apiMode == ImageGenerationApiMode.gemini;
+      final quick = action != null;
+      final layerMode = switch (action) {
+        _QuickAction.decompose => ImageLayerMode.raster,
+        _QuickAction.cutout => ImageLayerMode.none,
+        null => gemini ? _layerMode : ImageLayerMode.none,
+      };
+      final autoSize = quick || (!gemini && _geminiOnlySize);
+      final format = quick ? ImageOutputFormat.png : _formatFor(activeProfile);
       final request = GenerationRequest(
         prompt: prompt,
         imagePaths: _attachments.map((item) => item.path).toList(),
-        sizePreset: _sizePreset,
-        customWidth: _customWidth,
-        customHeight: _customHeight,
+        sizePreset: autoSize ? SizePreset.auto : _sizePreset,
+        customWidth: autoSize ? 0 : _customWidth,
+        customHeight: autoSize ? 0 : _customHeight,
         quality: _quality,
-        outputFormat: _outputFormat,
+        outputFormat: format,
+        background: layerMode == ImageLayerMode.raster
+            ? ImageBackground.auto
+            : quick
+            ? ImageBackground.transparent
+            : _background,
+        layerMode: layerMode,
+        layerCount: layerMode == ImageLayerMode.raster ? _layerCount : null,
         frameCount: _frameCount,
         frameDurationMs: _frameDurationMs,
-        svgOptions: _outputFormat == ImageOutputFormat.svg ? _svgOptions : null,
+        svgOptions: !gemini && format == ImageOutputFormat.svg
+            ? _svgOptions
+            : null,
         markupPath: _markupPath,
-        complexity: activeProfile.apiMode == ImageGenerationApiMode.responses
-            ? null
-            : _complexity,
+        complexity: !quick && _supportsComplexity(activeProfile)
+            ? _complexity
+            : null,
         count: _count,
         apiProfileId: selectedProfileId,
       );
-      final validation = request.validate(
-        usesResponsesApi:
-            activeProfile.apiMode == ImageGenerationApiMode.responses,
-      );
+      final validation =
+          request.validate(apiMode: activeProfile.apiMode) ??
+          (gemini
+              ? validateGeminiModelCapabilities(
+                  request: request,
+                  model: activeProfile.model,
+                  thinkingLevel: activeProfile.geminiThinkingLevel,
+                )
+              : null);
       if (validation != null) throw ApiException(validation);
       await widget.onSubmit(request);
+      if (!mounted) return;
 
       _promptController.clear();
       _setAttachments(const []);
@@ -1391,6 +1520,7 @@ class BottomInputBarState extends ConsumerState<BottomInputBar> {
   }
 
   void _showMessage(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));

@@ -45,6 +45,16 @@ class ImageRecordsTable extends Table {
 
   TextColumn get markupPath => text().nullable()();
 
+  TextColumn get background => text().nullable()();
+
+  TextColumn get layerMode => text().nullable()();
+
+  IntColumn get layerCount => integer().nullable()();
+
+  TextColumn get layersJson => text().nullable()();
+
+  TextColumn get previewImagePath => text().nullable()();
+
   TextColumn get model => text()();
 
   TextColumn get status => text()();
@@ -133,11 +143,22 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onUpgrade: (migrator, from, to) async {
+      if (from < 10) {
+        for (final column in [
+          imageRecordsTable.background,
+          imageRecordsTable.layerMode,
+          imageRecordsTable.layerCount,
+          imageRecordsTable.layersJson,
+          imageRecordsTable.previewImagePath,
+        ]) {
+          await _addColumnIfMissing(migrator, imageRecordsTable, column);
+        }
+      }
       if (from < 9) {
         await _addColumnIfMissing(
           migrator,

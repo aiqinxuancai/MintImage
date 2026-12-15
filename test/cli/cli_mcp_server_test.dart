@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:mcp_dart/mcp_dart.dart';
 import 'package:mint_image/cli/cli_mcp_server.dart';
 import 'package:path/path.dart' as p;
@@ -32,13 +33,42 @@ void main() {
       );
       await Future<void>.delayed(responseDelay);
       request.response.headers.contentType = ContentType.json;
-      request.response.write(
-        jsonEncode({
-          'data': [
-            {'b64_json': _pngBase64},
-          ],
-        }),
-      );
+      if (request.uri.path.endsWith(':generateContent')) {
+        final png = img.encodePng(
+          img.Image(width: 2, height: 1, numChannels: 4)
+            ..setPixelRgba(0, 0, 15, 200, 160, 255),
+        );
+        final prompt =
+            requests.last['contents'][0]['parts'].last['text'] as String;
+        final count = prompt.contains('Return 3 separate') ? 3 : 1;
+        request.response.write(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    for (var i = 0; i < count; i++)
+                      {
+                        'inlineData': {
+                          'mimeType': 'image/png',
+                          'data': base64Encode(png),
+                        },
+                      },
+                  ],
+                },
+              },
+            ],
+          }),
+        );
+      } else {
+        request.response.write(
+          jsonEncode({
+            'data': [
+              {'b64_json': _pngBase64},
+            ],
+          }),
+        );
+      }
       await request.response.close();
     });
 
@@ -85,7 +115,54 @@ void main() {
     final tools = await client.listTools();
     expect(
       tools.tools.map((tool) => tool.name),
-      containsAll(['list_profiles', 'generate_image']),
+      containsAll(['list_profiles', 'generate_image', 'cutout_image']),
+    );
+    final schemas = {
+      for (final tool in tools.tools) tool.name: tool.inputSchema.toJson(),
+    };
+    final generate = schemas['generate_image']!;
+    expect(generate['required'] ?? [], isNot(contains('prompt')));
+    final props = generate['properties'] as Map;
+    expect(props['api_mode']['enum'], [
+      'images',
+      'images_async',
+      'responses',
+      'gemini',
+    ]);
+    expect(props['thinking_level']['enum'], [
+      'default',
+      'minimal',
+      'medium',
+      'high',
+    ]);
+    expect(props['background']['enum'], ['auto', 'opaque', 'transparent']);
+    expect(props['cutout']['type'], 'boolean');
+    expect(props['layer_mode']['enum'], ['none', 'raster', 'svg']);
+    expect(props['layer_count']['minimum'], 3);
+    expect(props['layer_count']['maximum'], 6);
+    expect(props['aspect_ratio']['type'], 'string');
+    expect(props['image_size']['enum'], ['512', '1K', '2K', '4K', '8K']);
+    expect(props['export_psd']['type'], 'boolean');
+    final cutout = schemas['cutout_image']!;
+    expect(cutout['required'], ['image']);
+    expect(
+      (cutout['properties'] as Map).keys,
+      unorderedEquals([
+        'image',
+        'prompt',
+        'markup_image',
+        'profile',
+        'settings_file',
+        'model',
+        'api_mode',
+        'thinking_level',
+        'quality',
+        'timeout_seconds',
+        'output_path',
+        'output_dir',
+        'stream',
+        'include_image',
+      ]),
     );
   });
 
@@ -139,7 +216,7 @@ void main() {
         final tools = listed['result']['tools'] as List;
         expect(
           tools.map((tool) => (tool as Map)['name']),
-          containsAll(['list_profiles', 'generate_image']),
+          containsAll(['list_profiles', 'generate_image', 'cutout_image']),
         );
 
         await process.stdin.close();
@@ -242,6 +319,127 @@ void main() {
         'invalid_arguments',
       );
       expect(requests, isEmpty);
+    },
+  );
+
+  test('cutout_image runs without a prompt and reports progress', () async {
+    responseDelay = const Duration(milliseconds: 250);
+    final progress = <Progress>[];
+    final source = await File(
+      p.join(directory.path, '--leaf.png'),
+    ).writeAsBytes(base64Decode(_pngBase64));
+    final output = p.join(directory.path, 'cutout.png');
+    final result = await client.callTool(
+      CallToolRequest(
+        name: 'cutout_image',
+        arguments: {
+          'image': source.path,
+          'api_mode': 'gemini',
+          'thinking_level': 'high',
+          'output_path': output,
+        },
+      ),
+      options: RequestOptions(onprogress: progress.add),
+    );
+    expect(
+      result.isError,
+      isFalse,
+      reason: result.structuredContent.toString(),
+    );
+    expect(progress, isNotEmpty);
+    final body = requests.single;
+    final parts = body['contents'][0]['parts'] as List;
+    expect(parts.first['inlineData']['data'], _pngBase64);
+    expect(parts.last['text'], contains('true RGBA'));
+    expect(body['generationConfig']['imageConfig'], {
+      'background': 'TRANSPARENT',
+    });
+    expect(body['generationConfig']['thinkingConfig'], {
+      'thinkingLevel': 'HIGH',
+    });
+    final task = result.structuredContent!['results'].single;
+    expect(task['files'], [output]);
+    expect(
+      await File(output).readAsBytes(),
+      base64Decode(result.content.whereType<ImageContent>().single.data),
+    );
+  });
+
+  test('generate_image requires prompt unless cutout is requested', () async {
+    final missing = await client.callTool(
+      const CallToolRequest(name: 'generate_image'),
+    );
+    expect(missing.isError, isTrue);
+    expect(missing.structuredContent!['error']['type'], 'invalid_arguments');
+    expect(requests, isEmpty);
+    final source = await File(
+      p.join(directory.path, 'leaf.png'),
+    ).writeAsBytes(base64Decode(_pngBase64));
+    final result = await client.callTool(
+      CallToolRequest(
+        name: 'generate_image',
+        arguments: {
+          'api_mode': 'gemini',
+          'cutout': true,
+          'reference_images': [source.path],
+          'include_image': false,
+        },
+      ),
+    );
+    expect(result.isError, isFalse);
+    expect(
+      requests.single['generationConfig']['imageConfig']['background'],
+      'TRANSPARENT',
+    );
+    expect(result.content.whereType<ImageContent>(), isEmpty);
+  });
+
+  test(
+    'generate_image returns Gemini layers, PSD path and inline composite',
+    () async {
+      for (final include in [true, false]) {
+        final result = await client.callTool(
+          CallToolRequest(
+            name: 'generate_image',
+            arguments: {
+              'api_mode': 'gemini',
+              'prompt': '分层海报',
+              'layer_mode': 'raster',
+              'layer_count': 3,
+              'export_psd': true,
+              'background': 'transparent',
+              'aspect_ratio': '4:3',
+              'image_size': '4K',
+              if (!include) 'include_image': false,
+            },
+          ),
+        );
+        expect(
+          result.isError,
+          isFalse,
+          reason: result.structuredContent.toString(),
+        );
+        expect(requests.last['generationConfig']['imageConfig'], {
+          'aspectRatio': '4:3',
+          'imageSize': '4K',
+        });
+        final task = result.structuredContent!['results'].single;
+        expect(task['files'], hasLength(3));
+        expect(task['layers'], hasLength(3));
+        expect(task['layers'][0]['kind'], 'background');
+        final psd = await File(task['psd_file'] as String).readAsBytes();
+        expect(psd.take(4), ascii.encode('8BPS'));
+        final images = result.content.whereType<ImageContent>();
+        if (include) {
+          expect(images.single.mimeType, 'image/png');
+          expect(
+            base64Decode(images.single.data),
+            await File(task['composite_file'] as String).readAsBytes(),
+          );
+        } else {
+          expect(images, isEmpty);
+        }
+      }
     },
   );
 

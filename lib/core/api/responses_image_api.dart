@@ -54,6 +54,8 @@ Map<String, dynamic> buildResponsesImageTool({
     'action': action,
     'quality': request.quality.apiValue,
     'output_format': request.outputFormat.apiValue,
+    if (request.background != ImageBackground.auto)
+      'background': request.background.apiValue,
   };
 
   final size = request.apiSize;

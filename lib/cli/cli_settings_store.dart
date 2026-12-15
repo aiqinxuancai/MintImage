@@ -190,6 +190,8 @@ class CliSavedSettings {
             'base_url': safe(profile.baseUrl),
             'model': safe(profile.model),
             'api_mode': profile.apiMode.storageValue,
+            if (profile.apiMode == ImageGenerationApiMode.gemini)
+              'gemini_thinking_level': profile.geminiThinkingLevel.value,
             'stream': profile.useStreaming,
             'is_active': profile.id == activeProfileId,
             'has_api_key': profile.apiKey.trim().isNotEmpty,

@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mint_image/core/database/app_database.dart';
 import 'package:mint_image/core/database/image_record_dao.dart';
+import 'package:mint_image/core/models/image_layer.dart';
 import 'package:mint_image/core/models/image_record.dart';
 import 'package:mint_image/core/services/storage_cleanup_service.dart';
 import 'package:path/path.dart' as p;
@@ -47,6 +48,8 @@ void main() {
 
   test('only unreferenced, settled app files are planned', () async {
     final keptResult = write(documents, 'generated_images/kept.png');
+    final layer = write(documents, 'generated_images/r1_layers/plate.png');
+    final preview = write(documents, 'generated_images/r1_layers/preview.png');
     final keptSource = write(documents, 'restored_source_attachments/r1/0.png');
     final keptMarkup = write(documents, 'markup_attachments/kept.png');
     final draftMarkup = write(documents, 'markup_attachments/draft.png');
@@ -81,6 +84,17 @@ void main() {
               : keptSource.path,
         ],
         resultImagePath: keptResult.path,
+        previewImagePath: preview.path,
+        layers: [
+          ImageLayer(
+            id: 'l',
+            name: 'layer',
+            kind: ImageLayerKind.raster,
+            order: 0,
+            filePath: layer.path,
+            mimeType: 'image/png',
+          ),
+        ],
         resultImageUrl: null,
         resultB64: null,
         width: 1024,
@@ -127,6 +141,8 @@ void main() {
     }
     for (final file in [
       keptResult,
+      layer,
+      preview,
       keptSource,
       keptMarkup,
       draftMarkup,

@@ -1,16 +1,21 @@
 import 'package:flutter/material.dart';
 
+import '../../core/models/settings_model.dart';
 import '../../shared/theme.dart';
 import 'size_picker_modal.dart';
 
 class SizeSelector extends StatelessWidget {
   const SizeSelector({
     super.key,
+    this.apiMode = ImageGenerationApiMode.images,
+    this.model,
     required this.currentWidth,
     required this.currentHeight,
     required this.onSizeSelected,
   });
 
+  final ImageGenerationApiMode apiMode;
+  final String? model;
   final int currentWidth;
   final int currentHeight;
   final void Function(int width, int height) onSizeSelected;
@@ -24,6 +29,8 @@ class SizeSelector extends StatelessWidget {
         );
         final result = await showSizePickerModal(
           context,
+          apiMode: apiMode,
+          model: model,
           currentWidth: currentWidth,
           currentHeight: currentHeight,
         );

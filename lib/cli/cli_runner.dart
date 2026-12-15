@@ -8,6 +8,11 @@ import 'package:dio/dio.dart';
 
 import '../core/api/image_edit_api.dart';
 import '../core/api/image_generation_api.dart';
+import '../core/models/generation_request.dart';
+import '../core/models/image_layer.dart';
+import '../core/models/image_record.dart';
+import '../core/services/layer_compositor_service.dart';
+import '../core/services/psd_export_service.dart';
 import 'cli_error.dart';
 import 'cli_image_writer.dart';
 import 'cli_options.dart';
@@ -167,6 +172,7 @@ Future<Map<String, Object?>> _runTask(
   final stopwatch = Stopwatch()..start();
   final cancelToken = CancelToken();
   final files = <String>[];
+  final artifacts = <String, Object?>{};
   try {
     final results =
         await (options.request.hasAttachments
@@ -200,22 +206,87 @@ Future<Map<String, Object?>> _runTask(
         '接口返回多张图片，无法保存到单个 --output 文件，请使用 --output-dir。',
       );
     }
+    final mode = options.request.layerMode;
+    final layers = <Map<String, Object>>[];
+    final rasterLayers = <PsdLayerInput>[];
+    String? svgPath, previewPath;
+    if (mode != ImageLayerMode.none) artifacts['layers'] = layers;
     for (var i = 0; i < results.length; i++) {
-      files.add(
-        await writer.save(
-          results[i],
-          taskIndex: index,
-          imageIndex: i + 1,
-          cancelToken: cancelToken,
-          remaining:
-              Duration(seconds: options.timeoutSeconds) - stopwatch.elapsed,
-        ),
+      final result = results[i];
+      final saved = await writer.save(
+        result,
+        taskIndex: index,
+        imageIndex: i + 1,
+        cancelToken: cancelToken,
+        remaining:
+            Duration(seconds: options.timeoutSeconds) - stopwatch.elapsed,
       );
+      files.add(saved.path);
+      if (mode == ImageLayerMode.none) continue;
+
+      final kind = switch (mode) {
+        ImageLayerMode.svg =>
+          saved.extension == 'svg'
+              ? ImageLayerKind.svg
+              : ImageLayerKind.composite,
+        _ => i == 0 ? ImageLayerKind.background : ImageLayerKind.raster,
+      };
+      final name =
+          result.label ??
+          (kind == ImageLayerKind.raster ? '图层 ${i + 1}' : kind.label);
+      layers.add({
+        'index': i + 1,
+        'name': name,
+        'kind': kind.storageValue,
+        'mime_type': kind == ImageLayerKind.svg ? 'image/svg+xml' : 'image/png',
+        'path': saved.path,
+      });
+      if (kind == ImageLayerKind.svg) {
+        svgPath ??= saved.path;
+      } else if (kind == ImageLayerKind.composite) {
+        previewPath ??= saved.path;
+      } else {
+        rasterLayers.add(PsdLayerInput(name: name, bytes: saved.bytes));
+      }
+    }
+
+    const psd = PsdExportService();
+    if (mode == ImageLayerMode.raster) {
+      final composite = await const LayerCompositorService()
+          .compositeRasterLayers(rasterLayers);
+      artifacts['composite_file'] = await writer.writeAuxiliaryBytes(
+        composite.pngBytes,
+        suffix: '$index-composite.png',
+      );
+      if (options.exportPsd) {
+        artifacts['psd_file'] = await writer.writeAuxiliaryBytes(
+          await psd.encodePsdFromRasterLayers(rasterLayers),
+          suffix: '$index.psd',
+        );
+      }
+    } else if (mode == ImageLayerMode.svg) {
+      if (svgPath == null) {
+        throw const CliException('invalid_response', 'SVG 分层请求未返回 SVG 文档。');
+      }
+      if (previewPath != null) artifacts['composite_file'] = previewPath;
+      if (options.exportPsd) {
+        final record = ImageRecord.pending(
+          id: 'cli-$index',
+          request: options.request,
+          model: options.profile.model,
+          createdAt: DateTime.now(),
+        ).copyWith(resultImagePath: svgPath, previewImagePath: previewPath);
+        artifacts['psd_file'] = await writer.writeAuxiliaryBytes(
+          await psd.encodePsdFromSvgRecord(record),
+          suffix: '$index.psd',
+        );
+      }
     }
     return {
       'index': index,
       'ok': true,
       'files': files,
+      ...artifacts,
       'elapsed_ms': stopwatch.elapsedMilliseconds,
     };
   } catch (error) {
@@ -224,6 +295,7 @@ Future<Map<String, Object?>> _runTask(
       'index': index,
       'ok': false,
       'files': files,
+      ...artifacts,
       'error': describeCliError(error).toJson(secrets),
       'elapsed_ms': stopwatch.elapsedMilliseconds,
     };

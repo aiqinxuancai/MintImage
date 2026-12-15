@@ -8,15 +8,19 @@ class ImageModelCapabilityBadge extends StatelessWidget {
     super.key,
     required this.feature,
     this.details,
+    this.badgeText = '2.6',
+    this.modelRequirement = 'GPT Image 2.6 或兼容模型',
   });
 
+  final String badgeText;
+  final String modelRequirement;
   final String feature;
   final String? details;
 
   @override
   Widget build(BuildContext context) {
     final message =
-        '$feature 需 GPT Image 2.6 或兼容模型支持。'
+        '$feature 需 $modelRequirement支持。'
         '${details == null ? '' : '\n$details'}'
         '\n实际可用能力以当前 API 服务商为准。';
     return Tooltip(
@@ -40,9 +44,9 @@ class ImageModelCapabilityBadge extends StatelessWidget {
           color: AppThemeTokens.border.withValues(alpha: 0.35),
           borderRadius: BorderRadius.circular(5),
         ),
-        child: const Text(
-          '2.6',
-          style: TextStyle(
+        child: Text(
+          badgeText,
+          style: const TextStyle(
             fontSize: 10,
             height: 1.1,
             fontWeight: FontWeight.w600,

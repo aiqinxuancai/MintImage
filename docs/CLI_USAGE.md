@@ -46,6 +46,19 @@
 ./mint-image generate --prompt '改成水彩画，保留原构图' --image ./ref1.png --image ./ref2.png
 ```
 
+一键抠图（自动透明背景与 PNG 输出，可省略 `--prompt`，也可用 `--markup` 圈选目标）：
+
+```bash
+./mint-image generate --cutout --image ./photo.png --output ./subject.png
+```
+
+Gemini Banana 3 栅格分层（自动输出各层 PNG、合图与多图层 PSD）与矢量分层 SVG：
+
+```bash
+./mint-image generate --profile 'Banana 3' --image ./poster.png --layer-mode raster --layer-count 3 --export-psd --prompt '拆分背景、商品与文字层' --output-dir ./layers
+./mint-image generate --profile 'Banana 3' --layer-mode svg --aspect-ratio 3:4 --image-size 1K --prompt '极简咖啡节海报，标题 MINT COFFEE' --output-dir ./vector
+```
+
 长提示词：从 UTF-8 文件或标准输入读取：
 
 ```bash
@@ -95,8 +108,15 @@ PowerShell 中设置环境变量：`$env:MINT_IMAGE_API_KEY = '你的密钥'`。
 | `--profile` | 已保存配置的名称或 ID；默认使用当前配置 |
 | `--model` / `-m` | 仅本次请求使用的模型名，不改变 Base URL 和 Key |
 | `--base-url` / `--api-key` | 覆盖本次使用的 API 地址 / 密钥 |
-| `--api-mode` | `images`、`images_async`、`responses`；默认继承配置 |
+| `--api-mode` | `images`、`images_async`、`responses`、`gemini`；默认继承配置 |
 | `--reasoning-effort` | Responses 思考等级；省略时继承配置，`default` 使用模型默认值 |
+| `--thinking-level` | Gemini 思考等级（`default`、`minimal`、`medium`、`high`）；仅 `gemini` |
+| `--background` | 背景模式：`auto`（默认）、`opaque`、`transparent` |
+| `--cutout` | 一键抠图快捷模式（需搭配 `--image`，可省略 `--prompt`） |
+| `--layer-mode` | Banana 3 分层模式：`none`、`raster`（栅格多图层）、`svg`（`SVG_LAYERING`）；仅 `gemini` |
+| `--layer-count` | 栅格分层目标层数（`3`–`6`）；仅 `--layer-mode raster` |
+| `--export-psd` | 为分层任务额外导出标准多图层 `.psd`（需 `--output-dir`） |
+| `--aspect-ratio` / `--image-size` | Gemini 宽高比（如 `16:9`、`3:4`）与档位（`512`、`1K`、`2K`、`4K`、`8K`） |
 | `--size` | `1024x1024`（默认）、其他 `宽x高` 或 `auto` |
 | `--quality` | `auto`（默认）、`low`、`medium`、`high`、`xhigh`、`max` |
 | `--format` | `png`（默认）、`jpeg`、`webp`、`gif`、`svg` |
@@ -157,10 +177,11 @@ args = ["mcp"]
 tool_timeout_sec = 900
 ```
 
-服务提供两个工具：
+服务提供三个工具：
 
 - `list_profiles`：列出已保存的配置，不输出密钥。
-- `generate_image`：文生图或图生图（传 `reference_images`），返回与 CLI 相同的 JSON 结果；成功生成单张不超过 3.75 MiB 的 PNG/JPEG/WebP/GIF 时，同时附带图片内容。
+- `generate_image`：文生图、图生图、透明背景、Gemini 分层与 PSD 导出，返回与 CLI 相同的 JSON 结果；单次任务可附带不超过 3.75 MiB 的图片或合图预览。
+- `cutout_image`：传入 `image` 路径一键抠出透明 PNG（可选 `prompt` 描述主体、`markup_image` 圈选目标）。
 
 使用提示：
 

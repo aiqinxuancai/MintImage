@@ -1,9 +1,69 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mint_image/core/database/app_database.dart';
+import 'package:mint_image/core/database/image_record_dao.dart';
+import 'package:mint_image/core/models/image_layer.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
+  test(
+    'v9 migration is idempotent and persists layer edits alongside older records',
+    () async {
+      final sqlite = sqlite3.openInMemory();
+      final initial = AppDatabase.forTesting(
+        NativeDatabase.opened(sqlite, closeUnderlyingOnClose: false),
+      );
+      await initial.customSelect('SELECT 1').get();
+      await initial.close();
+      for (final column in [
+        'layer_mode',
+        'layer_count',
+        'layers_json',
+        'preview_image_path',
+      ]) {
+        sqlite.execute('ALTER TABLE image_records_table DROP COLUMN $column');
+      }
+      sqlite.execute(
+        "INSERT INTO image_records_table (id,prompt,width,height,quality,model,status,created_at) VALUES ('old','a',1,1,'auto','g','done',0)",
+      );
+      sqlite.execute('PRAGMA user_version = 9');
+      final db = AppDatabase.forTesting(
+        NativeDatabase.opened(sqlite, closeUnderlyingOnClose: true),
+      );
+      addTearDown(db.close);
+      final dao = ImageRecordDao(db);
+      final old = (await dao.loadAll()).single;
+      expect(sqlite.userVersion, 10);
+      expect(old.background, 'auto');
+      expect(old.layerMode, 'none');
+      expect(old.layers, isEmpty);
+      const layer = ImageLayer(
+        id: '1',
+        name: '人像',
+        kind: ImageLayerKind.raster,
+        order: 0,
+        filePath: 't.png',
+        mimeType: 'image/png',
+        opacity: 0.25,
+        visible: false,
+      );
+      await dao.upsert(
+        old.copyWith(
+          background: 'transparent',
+          layerMode: 'raster',
+          layerCount: 4,
+          previewImagePath: 'p.png',
+          layers: [layer],
+        ),
+      );
+      final updated = (await dao.loadAll()).single;
+      expect(updated.background, 'transparent');
+      expect(updated.layerMode, 'raster');
+      expect(updated.layerCount, 4);
+      expect(updated.previewImagePath, 'p.png');
+      expect(updated.layers.single.toJson(), layer.toJson());
+    },
+  );
   test('migration skips duplicate columns and backfills output format', () async {
     final sqlite = sqlite3.openInMemory();
     sqlite.execute('''
@@ -81,6 +141,18 @@ void main() {
         .getSingle();
     expect(advanced.data['svg_options'], isNull);
     expect(advanced.data['markup_path'], isNull);
+    expect(database.schemaVersion, 10);
+    expect(
+      columns.map((row) => row.data['name']),
+      containsAll([
+        'background',
+        'layer_mode',
+        'layer_count',
+        'layers_json',
+        'preview_image_path',
+      ]),
+    );
+    expect((await ImageRecordDao(database).loadAll()).single.layers, isEmpty);
 
     final favoriteTables = await database
         .customSelect(

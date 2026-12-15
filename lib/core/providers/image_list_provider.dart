@@ -26,11 +26,12 @@ class ImageListController extends StateNotifier<List<ImageRecord>> {
     if (records.isEmpty) {
       return;
     }
-    state = [...records, ...state];
     await _imageRecordDao.upsertAll(records);
+    state = [...records, ...state];
   }
 
   Future<void> upsert(ImageRecord record) async {
+    await _imageRecordDao.upsert(record);
     final existingIndex = state.indexWhere((item) => item.id == record.id);
     if (existingIndex == -1) {
       state = [record, ...state];
@@ -40,8 +41,6 @@ class ImageListController extends StateNotifier<List<ImageRecord>> {
       updated.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       state = updated;
     }
-
-    await _imageRecordDao.upsert(record);
   }
 
   Future<void> removeRecord(String id) async {

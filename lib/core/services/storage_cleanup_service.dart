@@ -145,6 +145,8 @@ class StorageCleanupService {
 
   Iterable<String> _recordPaths(ImageRecord record) => [
     ?record.resultImagePath,
+    ?record.previewImagePath,
+    for (final layer in record.layers) layer.filePath,
     ?record.sourceImagePath,
     ...record.sourceImagePaths,
     ?record.markupPath,

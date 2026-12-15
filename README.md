@@ -7,7 +7,7 @@
 **跨平台 AI 图像生成客户端**
 
 一句提示词生成图片，一张参考图改出新风格。<br/>
-兼容所有 OpenAI 格式的图像 API，Windows / macOS / Android 通用，还附带可供 Agent 调用的命令行与 MCP 服务。
+支持 OpenAI 格式的图像 API 和 [Gemini Nano Banana](docs/GEMINI_BANANA.md)，适用于 Windows / macOS / Android。桌面包附带命令行与 MCP 服务。
 
 [![Release](https://img.shields.io/github/v/release/aiqinxuancai/MintImage?color=0E7490&label=Release)](https://github.com/aiqinxuancai/MintImage/releases/latest)
 ![Flutter](https://img.shields.io/badge/Flutter-02569B?logo=flutter&logoColor=white)
@@ -32,7 +32,8 @@
 
 - **文生图** — 输入提示词，AI 为你生成图片
 - **图生图** — 上传一张或多张参考图，用文字描述修改方向
-- **标注引导** — 在参考图上圈选、涂画修改意图（需要支持 markup 的模型与服务商）
+- **透明背景与一键抠图** — 支持原生透明背景生图与一键主体抠图，可配合标注画笔圈选目标，预览支持黑 / 棋盘格 / 白底色切换检查边缘
+- **标注引导** — 在参考图上圈选、涂画修改意图，兼容 OpenAI Images `markup` 与 Gemini 视觉标注引导
 - **提示词优化** — 一键润色提示词，让描述更精准
 - **长提示词编辑** — 拖动输入框上方横条调整高度，或全屏编辑，返回时保留草稿与光标
 
@@ -41,10 +42,11 @@
 
 ### 🖼️ 输出
 
-- **丰富尺寸** — 1K / 2K / 4K 多档位、8 种常用比例，或自定义任意宽高
+- **Gemini Nano Banana 系列** — 原生接入 `gemini-nano-banana-3`、`2.1`、`3.1-flash-image`、`3-pro-image`、`2.5-flash-image` 等模型与思考等级配置（[使用指南](docs/GEMINI_BANANA.md)）
+- **Banana 3 双模式分层** — 支持栅格多图层（3–6 层透明 PNG）与可编辑矢量分层（`SVG_LAYERING`），内置图层面板可调显隐、独奏、层序、透明度与 SVG 文字原地修改，并导出 **PSD / ZIP / PNG / SVG**
+- **丰富尺寸** — 常用比例与自定义宽高，Gemini 支持 0.5K–8K 档位及 Banana 3 自定义像素尺寸
 - **批量生成** — 一次最多生成 16 张
-- **多种格式** — PNG / JPEG / WebP 静态图
-- **GIF / SVG** — 支持 GPT Image 2.6 的动画和矢量输出，可调帧数与帧时长，支持动画播放、SVG 缩放预览和原格式保存（[能力与限制](docs/GPT_IMAGE_2_6.md)）
+- **多种格式** — PNG / JPEG / WebP 静态图，以及 GPT Image 2.6 的 **GIF / SVG** 动画与矢量输出（[能力与限制](docs/GPT_IMAGE_2_6.md)）
 - **大图附件** — 支持选择、粘贴超过 25 MB 的参考图，实际上传上限由所用 API 决定
 
 </td>
@@ -107,6 +109,19 @@
 3. 填写 API 地址、密钥和模型名
 4. 回到主页，输入提示词，开始生成
 
+<details open>
+<summary><b>使用 Gemini Nano Banana 系列（含抠图与 Banana 3 分层）</b></summary>
+
+<br/>
+
+在「设置 → 生图 API」添加配置，生图 API 选择 `Gemini API (/v1beta/models/...:generateContent)`，官方默认 Base URL 为 `https://generativelanguage.googleapis.com`（也支持填写 Gemini 原生中转站地址，保留子路径），使用 `x-goog-api-key` 认证。默认模型为 `gemini-nano-banana-3`，可通过快捷芯片选择 `gemini-nano-banana-2.1`、`gemini-3.1-flash-image`、`gemini-3-pro-image`、`gemini-2.5-flash-image` 或刷新拉取模型列表。
+
+- **透明背景与一键抠图**：在格式设置开启「透明背景」即可直接生成 RGBA 透明 PNG；上传图片或打开历史图片菜单点击「一键抠图」，也可先用「绘制标注」圈选目标主体再抠图。
+- **Banana 3 栅格分层与 PSD 导出**：选择「栅格分层 (PNG)」或对已有图片点击「一键拆层」，一次返回 3–6 张全画布对齐图层（补全背景板 + 独立透明主体层）；在大图预览页打开「图层面板」可逐层显隐、独奏、调序、调透明度、单层改图/抠图，并直接导出标准多图层 `.psd`（支持中文图层名）或 `.zip`。
+- **Banana 3 矢量分层（`SVG_LAYERING`）**：选择「矢量分层 (SVG)」生成带可编辑 `<text>` 与 `<g>` 分组的自包含分层 SVG 及扁平预览，在图层面板中可直接修改文字并保存新 SVG。详细说明见 [Gemini Nano Banana 指南](docs/GEMINI_BANANA.md)。
+
+</details>
+
 <details>
 <summary><b>使用 RightAPI 画图接口</b></summary>
 
@@ -135,7 +150,9 @@
 ```powershell
 .\cli\bin\mint-image.exe profiles
 .\cli\bin\mint-image.exe generate --prompt "薄荷绿背景上的一只猫" --count 4 --parallel 2 --output-dir .\images
-.\cli\bin\mint-image.exe generate --profile "我的生图配置" --prompt "水彩风格的山间小屋" --output .\cabin.png
+.\cli\bin\mint-image.exe generate --cutout --image .\product.png --output .\subject.png
+.\cli\bin\mint-image.exe generate --profile "Banana 3" --image .\poster.png --layer-mode raster --layer-count 3 --export-psd --prompt "拆分背景、商品与文字图层" --output-dir .\layers
+.\cli\bin\mint-image.exe generate --profile "Banana 3" --layer-mode svg --aspect-ratio 3:4 --image-size 1K --prompt "极简咖啡节海报，标题 MINT COFFEE" --output-dir .\svg_poster
 $LASTEXITCODE
 ```
 
@@ -147,7 +164,9 @@ $LASTEXITCODE
 ```bash
 ./cli/bin/mint-image profiles
 ./cli/bin/mint-image generate --prompt '薄荷绿背景上的一只猫' --count 4 --parallel 2 --output-dir ./images
-./cli/bin/mint-image generate --profile '我的生图配置' --prompt '水彩风格的山间小屋' --output ./cabin.png
+./cli/bin/mint-image generate --cutout --image ./product.png --output ./subject.png
+./cli/bin/mint-image generate --profile 'Banana 3' --image ./poster.png --layer-mode raster --layer-count 3 --export-psd --prompt '拆分背景、商品与文字图层' --output-dir ./layers
+./cli/bin/mint-image generate --profile 'Banana 3' --layer-mode svg --aspect-ratio 3:4 --image-size 1K --prompt '极简咖啡节海报，标题 MINT COFFEE' --output-dir ./svg_poster
 echo $?
 ```
 
@@ -164,7 +183,8 @@ echo $?
 | 工具 | 用途 |
 | --- | --- |
 | `list_profiles` | 列出已保存的生图配置，不联网，不输出密钥 |
-| `generate_image` | 文生图，或传入 `reference_images` 进行图生图。返回与 CLI 相同的 JSON 结果；成功生成单张不超过 3.75 MiB 的图片时，同时附带图片内容，Agent 可以直接查看 |
+| `generate_image` | 文生图、图生图、Gemini 分层与 PSD 导出。单次任务可附带不超过 3.75 MiB 的图片或合图预览 |
+| `cutout_image` | 传入 `image` 路径一键抠图，可用 `prompt` 描述主体或用 `markup_image` 圈选 |
 
 在客户端配置中，`command` 填写包内 CLI 的**绝对路径**，`args` 填写 `["mcp"]`。macOS 路径形如 `/Users/你的用户名/Apps/MintImage/cli/bin/mint-image`。
 

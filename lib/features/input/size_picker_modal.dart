@@ -1,7 +1,21 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/models/gemini_banana_models.dart';
+import '../../core/models/generation_request.dart';
+import '../../core/models/settings_model.dart';
 import '../../shared/theme.dart';
+
+String? validateImagesDimensions(int w, int h) {
+  if (w % 16 != 0 || h % 16 != 0) return '宽高须为 16 的倍数';
+  if (w > 3840 || h > 3840) return '单边最大 3840px';
+  final pixels = w * h;
+  if (pixels < 655360) return '总像素不能少于 655,360';
+  if (pixels > 8294400) return '总像素不能超过 8,294,400';
+  final ratio = w > h ? w / h : h / w;
+  if (ratio > 3.0) return '长短边比例不能超过 3:1';
+  return null;
+}
 
 // --- Data models ---
 
@@ -117,6 +131,15 @@ const _presetData = <_PresetCategory, List<_SizeItem>>{
   ],
 };
 
+const _geminiGeneral = [
+  _SizeItem('1:1 0.5K', 512, 512),
+  _SizeItem('1:1 8K', 8192, 8192),
+  _SizeItem('16:9 8K', 7680, 4320),
+  _SizeItem('9:16 8K', 4320, 7680),
+  _SizeItem('4:3 8K', 6400, 4800),
+  _SizeItem('3:4 8K', 4800, 6400),
+];
+
 // --- Mode enum ---
 
 enum _Mode { auto, preset, custom }
@@ -124,6 +147,8 @@ enum _Mode { auto, preset, custom }
 // --- Public API ---
 Future<(int, int)?> showSizePickerModal(
   BuildContext context, {
+  ImageGenerationApiMode apiMode = ImageGenerationApiMode.images,
+  String? model,
   required int currentWidth,
   required int currentHeight,
 }) {
@@ -132,6 +157,8 @@ Future<(int, int)?> showSizePickerModal(
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
     builder: (_) => _SizePickerSheet(
+      apiMode: apiMode,
+      model: model ?? apiMode.defaultModel,
       currentWidth: currentWidth,
       currentHeight: currentHeight,
     ),
@@ -142,10 +169,14 @@ Future<(int, int)?> showSizePickerModal(
 
 class _SizePickerSheet extends StatefulWidget {
   const _SizePickerSheet({
+    required this.apiMode,
+    required this.model,
     required this.currentWidth,
     required this.currentHeight,
   });
 
+  final ImageGenerationApiMode apiMode;
+  final String model;
   final int currentWidth;
   final int currentHeight;
 
@@ -172,13 +203,39 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
     _inferFromCurrent();
   }
 
+  bool get _gemini => widget.apiMode == ImageGenerationApiMode.gemini;
+
+  List<_SizeItem> _items(_PresetCategory category) =>
+      _gemini && category == _PresetCategory.general
+      ? [..._geminiGeneral, ..._presetData[category]!]
+      : _presetData[category]!;
+
+  GenerationRequest get _sizeRequest {
+    final (w, h) = _computedSize;
+    return GenerationRequest(
+      prompt: '',
+      imagePaths: const [],
+      sizePreset: SizePreset.matchingDimensions(w, h),
+      customWidth: w,
+      customHeight: h,
+      quality: ImageQuality.auto,
+      count: 1,
+      apiProfileId: '',
+    );
+  }
+
+  String get _geminiHint {
+    final mapping = geminiImageDimensions(_sizeRequest, widget.model);
+    return mapping.entries.map((e) => '${e.key} = ${e.value}').join(' · ');
+  }
+
   void _inferFromCurrent() {
     if (widget.currentWidth == 0 || widget.currentHeight == 0) {
       _mode = _Mode.auto;
       return;
     }
     for (final cat in _PresetCategory.values) {
-      for (final item in _presetData[cat]!) {
+      for (final item in _items(cat)) {
         if (item.w == widget.currentWidth && item.h == widget.currentHeight) {
           _mode = _Mode.preset;
           _category = cat;
@@ -209,16 +266,24 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
   }
 
   String? get _validationError {
+    if (_mode == _Mode.auto) return null;
+    if (_gemini && _mode == _Mode.custom) {
+      for (final field in [_wCtrl, _hCtrl]) {
+        final value = int.tryParse(field.text.trim(), radix: 10);
+        if (value == null || value < 256 || value > 8192) {
+          return '宽高须为 256–8192 的整数';
+        }
+      }
+    }
+    if (_gemini) {
+      return validateGeminiModelCapabilities(
+        request: _sizeRequest,
+        model: widget.model,
+      );
+    }
     if (_mode != _Mode.custom) return null;
     final (w, h) = _computedSize;
-    if (w % 16 != 0 || h % 16 != 0) return '宽高须为 16 的倍数';
-    if (w > 3840 || h > 3840) return '单边最大 3840px';
-    final pixels = w * h;
-    if (pixels < 655360) return '总像素不能少于 655,360';
-    if (pixels > 8294400) return '总像素不能超过 8,294,400';
-    final ratio = w > h ? w / h : h / w;
-    if (ratio > 3.0) return '长短边比例不能超过 3:1';
-    return null;
+    return validateImagesDimensions(w, h);
   }
 
   @override
@@ -229,7 +294,12 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
         color: Colors.white,
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        12,
+        20,
+        20 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
       child: SafeArea(
         top: false,
         child: Column(
@@ -241,9 +311,35 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
             const SizedBox(height: 16),
             _buildModeTabs(),
             const SizedBox(height: 16),
-            if (_mode == _Mode.auto) _buildAutoContent(),
-            if (_mode == _Mode.preset) _buildPresetContent(),
-            if (_mode == _Mode.custom) _buildCustomContent(),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_mode == _Mode.auto) _buildAutoContent(),
+                    if (_mode == _Mode.preset) _buildPresetContent(),
+                    if (_mode == _Mode.custom) _buildCustomContent(),
+                    if (_gemini &&
+                        _mode == _Mode.preset &&
+                        _validationError != null)
+                      Text(
+                        _validationError!,
+                        style: TextStyle(color: Colors.red.shade700),
+                      ),
+                    if (_gemini &&
+                        _mode != _Mode.auto &&
+                        _validationError == null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          _geminiHint,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 20),
             _buildActions(size),
           ],
@@ -380,7 +476,7 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
   }
 
   Widget _buildPresetContent() {
-    final items = _presetData[_category]!;
+    final items = _items(_category);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -423,7 +519,7 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
                   crossAxisCount: crossAxisCount,
                   mainAxisSpacing: 6,
                   crossAxisSpacing: 6,
-                  childAspectRatio: 1.05,
+                  mainAxisExtent: 78,
                 ),
                 itemCount: items.length,
                 itemBuilder: (context, index) => _presetTile(items[index]),
@@ -548,6 +644,8 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
             ),
             Text(
               '${item.w}×${item.h}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: AppThemeTokens.textSecondary,
                 fontSize: 10,
@@ -613,7 +711,9 @@ class _SizePickerSheetState extends State<_SizePickerSheet> {
           )
         else
           Text(
-            '宽高须为16的倍数 · 单边≤3840 · 总像素≤8,294,400 · 比例≤3:1',
+            _gemini
+                ? '宽高 256–8192 px · Gemini 按 aspectRatio / imageSize 映射，Banana 3 支持自定义像素宽高。'
+                : '宽高须为16的倍数 · 单边≤3840 · 总像素≤8,294,400 · 比例≤3:1',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: AppThemeTokens.textSecondary,
               fontSize: 11,

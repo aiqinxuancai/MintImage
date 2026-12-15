@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/api/openai_client.dart';
 import '../../core/models/generation_request.dart';
 import '../../core/models/image_record.dart';
+import '../../core/models/settings_model.dart';
 import '../../core/providers/favorite_folders_provider.dart';
 import '../../core/providers/generation_provider.dart';
 import '../../core/providers/image_list_provider.dart';
@@ -239,6 +241,12 @@ class _HomePageState extends ConsumerState<HomePage> {
                                   record,
                                 );
                               },
+                              onCutoutRecord: _cutoutRecord,
+                              onDecomposeLayersRecord: _decomposeLayersRecord,
+                              onEditLayerPath: (path) => _inputBarKey
+                                  .currentState
+                                  ?.prefillForLayerEdit(path),
+                              onCutoutLayerPath: _cutoutFilePath,
                               onRegenerateRecord: _regenerateRecord,
                               onRetryRecord: _retryRecord,
                               onCancelRecord: _cancelRecord,
@@ -300,12 +308,133 @@ class _HomePageState extends ConsumerState<HomePage> {
         .submit(request, favoriteFolderId: favoriteFolderId);
   }
 
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _cutoutRecord(ImageRecord record) =>
+      _cutoutFilePath(record.resultImagePath ?? '');
+
+  Future<void> _cutoutFilePath(String path, {String? fallbackPrompt}) =>
+      _submitImageAction(
+        path: path,
+        profile: ref.read(settingsProvider).activeProfile,
+        prompt: buildCutoutPrompt(userPrompt: fallbackPrompt ?? ''),
+        decompose: false,
+      );
+
+  Future<void> _decomposeLayersRecord(ImageRecord record) async {
+    final settings = ref.read(settingsProvider);
+    var profile = settings.activeProfile;
+    if (profile.apiMode != ImageGenerationApiMode.gemini) {
+      final choices = settings.profiles
+          .where(
+            (p) =>
+                p.apiMode == ImageGenerationApiMode.gemini &&
+                p.apiKey.trim().isNotEmpty,
+          )
+          .toList();
+      if (choices.isEmpty) {
+        _showMessage(
+          '拆分为图层需要 Gemini API 配置（推荐 gemini-nano-banana-3），请先在设置中添加。',
+        );
+        return;
+      }
+      if (choices.length == 1) {
+        profile = choices.single;
+      } else {
+        final selected = await showModalBottomSheet<ApiProfile>(
+          context: context,
+          showDragHandle: true,
+          builder: (context) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                const ListTile(
+                  title: Text('选择 Gemini 拆层配置'),
+                  subtitle: Text('仅用于本次任务，推荐 Nano Banana 3'),
+                ),
+                for (final p in choices)
+                  ListTile(
+                    leading: const Icon(Icons.layers_rounded),
+                    title: Text(p.name),
+                    subtitle: Text(p.model),
+                    onTap: () => Navigator.pop(context, p),
+                  ),
+              ],
+            ),
+          ),
+        );
+        if (!mounted || selected == null) return;
+        profile = selected;
+      }
+    }
+    await _submitImageAction(
+      path: record.resultImagePath ?? '',
+      profile: profile,
+      prompt: '将画面拆分为独立透明图层',
+      decompose: true,
+    );
+  }
+
+  Future<void> _submitImageAction({
+    required String path,
+    required ApiProfile profile,
+    required String prompt,
+    required bool decompose,
+  }) async {
+    if (!mounted) return;
+    if (profile.apiKey.trim().isEmpty) {
+      _showMessage('请先在设置中填写 API Key。');
+      return;
+    }
+    if (path.isEmpty || !File(path).existsSync()) {
+      _showMessage('找不到本地图片，请先下载图片。');
+      return;
+    }
+    try {
+      await _submitRequest(
+        GenerationRequest(
+          prompt: prompt,
+          imagePaths: [path],
+          sizePreset: SizePreset.auto,
+          customWidth: 0,
+          customHeight: 0,
+          quality: ref.read(settingsProvider).lastQuality,
+          count: 1,
+          apiProfileId: profile.id,
+          background: decompose
+              ? ImageBackground.auto
+              : ImageBackground.transparent,
+          outputFormat: ImageOutputFormat.png,
+          layerMode: decompose ? ImageLayerMode.raster : ImageLayerMode.none,
+        ),
+      );
+      _showMessage(
+        decompose ? '已使用「${profile.name}」提交 Banana 3 拆层任务。' : '已提交透明背景抠图任务。',
+      );
+    } catch (error) {
+      _showMessage('提交失败：$error');
+    }
+  }
+
   Future<void> _retryRecord(ImageRecord record) async {
-    await ref.read(generationProvider.notifier).retryRecord(record);
+    try {
+      await ref.read(generationProvider.notifier).retryRecord(record);
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+    }
   }
 
   Future<void> _regenerateRecord(ImageRecord record) async {
-    await ref.read(generationProvider.notifier).regenerateRecord(record);
+    try {
+      await ref.read(generationProvider.notifier).regenerateRecord(record);
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+    }
   }
 
   void _cancelRecord(String recordId) {

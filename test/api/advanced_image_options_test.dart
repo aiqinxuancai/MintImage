@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
-import 'package:mint_image/cli/cli_options.dart';
 import 'package:mint_image/cli/cli_error.dart';
-import 'package:mint_image/core/api/image_generation_api.dart';
+import 'package:mint_image/cli/cli_options.dart';
 import 'package:mint_image/core/api/image_edit_api.dart';
+import 'package:mint_image/core/api/image_generation_api.dart';
 import 'package:mint_image/core/api/openai_client.dart';
+import 'package:mint_image/core/api/openrouter_image_api.dart';
+import 'package:mint_image/core/api/responses_image_api.dart';
 import 'package:mint_image/core/models/generation_request.dart';
 import 'package:mint_image/core/models/image_record.dart';
 import 'package:mint_image/core/models/settings_model.dart';
@@ -67,6 +69,66 @@ void main() {
     model: 'gpt-image-2.6-flare',
     apiMode: mode,
     safetyIdentifier: ' anonymous-id ',
+  );
+
+  test(
+    'background reaches Images, Async, edit, Responses and OpenRouter',
+    () async {
+      final request = _request.copyWith(
+        background: ImageBackground.transparent,
+      );
+      for (final mode in [
+        ImageGenerationApiMode.images,
+        ImageGenerationApiMode.imagesAsync,
+      ]) {
+        await const ImageGenerationApi().generate(
+          request,
+          profile(mode),
+          timeoutSeconds: 10,
+        );
+        expect(
+          jsonDecode(utf8.decode(received.last.bytes))['background'],
+          'transparent',
+        );
+        await const ImageEditApi().edit(
+          request.copyWith(imagePaths: [reference.path]),
+          profile(mode),
+          timeoutSeconds: 10,
+        );
+        if (mode == ImageGenerationApiMode.images) {
+          expect(
+            latin1.decode(received.last.bytes),
+            contains('name="background"\r\n\r\ntransparent'),
+          );
+        } else {
+          expect(
+            jsonDecode(utf8.decode(received.last.bytes))['background'],
+            'transparent',
+          );
+        }
+      }
+      expect(
+        buildResponsesImageTool(
+          request: request,
+          action: 'generate',
+        )['background'],
+        'transparent',
+      );
+      expect(
+        (await buildOpenRouterImageBody(request, profile()))['background'],
+        'transparent',
+      );
+      expect(
+        buildResponsesImageTool(request: _request, action: 'edit'),
+        isNot(contains('background')),
+      );
+      for (final format in [ImageOutputFormat.jpeg, ImageOutputFormat.gif]) {
+        expect(
+          request.copyWith(outputFormat: format).validate(),
+          contains('透明'),
+        );
+      }
+    },
   );
 
   test(

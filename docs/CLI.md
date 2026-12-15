@@ -46,11 +46,11 @@ macOS：
 echo $?
 ```
 
-`--count 4 --parallel 2` 会提交 4 个独立请求，每个请求一张图片，最多同时运行 2 个任务。某个任务失败后，其他任务继续执行。任务的超时从该任务开始执行时计算，包括生成、异步轮询和图片下载所用的网络时间。可以同时启动多个 CLI 进程，使用各自的提示词和参数。
+`--count 4 --parallel 2` 会提交 4 个独立请求，最多同时运行 2 个任务。分层模式下，每个请求可生成多个文件。某个任务失败后，其他任务继续执行。任务的超时从该任务开始执行时计算，包括生成、异步轮询和图片下载所用的网络时间。可以同时启动多个 CLI 进程，使用各自的提示词和参数。
 
 `--output-dir` 默认 `./mint-image-output`，自动生成包含随机运行 ID 的文件名，支持多个进程共用目录。自动文件名的扩展名按实际返回的 PNG/JPEG/WebP/GIF/SVG 格式决定。
 
-GPT Image 2.6 支持 `--format gif` 和 `--format svg`，会自动关闭单次请求的流式返回。GIF 可传 `--frame-count 9 --frame-duration-ms 200`；两种格式均仅支持 Images API 文生图。`--complexity low|medium|high` 设置规划复杂度，`--quality xhigh|max` 选择新增质量档位。支持范围和动画像素预算见 [GPT Image 2.6 调查](GPT_IMAGE_2_6.md)。
+GPT Image 2.6 支持 `--format gif` 和 `--format svg`，会自动关闭单次请求的流式返回。GIF 可传 `--frame-count 9 --frame-duration-ms 200`；GPT Image 的这两种格式均需要 Images API 文生图。Gemini 生成 SVG 请使用 `--layer-mode svg`。`--complexity low|medium|high` 设置规划复杂度，`--quality xhigh|max` 选择新增质量档位。支持范围和动画像素预算见 [GPT Image 2.6 调查](GPT_IMAGE_2_6.md)。
 
 单张图也可通过 `--output ./cat.png` 指定文件路径。它只支持 `--count 1`，不能同时使用 `--output-dir`。文件已存在时会报错，多个进程争用同一路径时也不会覆盖已有内容。指定路径的扩展名必须匹配 `--format`，服务端实际返回其他格式时会报告错误。
 
@@ -85,7 +85,7 @@ GPT Image 2.6 支持 `--format gif` 和 `--format svg`，会自动关闭单次�
 }
 ```
 
-`has_api_key` 仅表示是否已填写密钥。没有保存配置时，命令成功返回空 `profiles` 数组和提示信息。不会输出提示词优化配置、WebDAV 密码或其他非生图设置。
+`has_api_key` 仅表示是否已填写密钥。Gemini 配置还会显示 `gemini_thinking_level`，可用 `--thinking-level` 临时覆盖。没有保存配置时，命令成功返回空 `profiles` 数组和提示信息。不会输出提示词优化配置、WebDAV 密码或其他非生图设置。
 
 按名称选择配置（名称包含空格时加引号）：
 
@@ -142,6 +142,28 @@ export MINT_IMAGE_BASE_URL='https://api.tryaigc.cn'
 cat prompt.txt | ./bin/mint-image generate --prompt-file -
 ```
 
+## 透明背景、抠图与 Gemini 分层
+
+使用 `--background transparent` 请求透明背景。已有图片可用 `--cutout` 直接提取主体，默认使用 PNG、透明背景和自动尺寸。需要保留特定对象时，可补充提示词，或用 `--markup` 传入与第一张参考图方向校正后尺寸相同、包含透明像素的 PNG 标注层。
+
+```bash
+./bin/mint-image generate --cutout --image ./product.png --output ./subject.png
+./bin/mint-image generate --profile 'Banana 3' --cutout --image ./shelf.png --markup ./circle.png -p '只保留左侧玻璃瓶'
+```
+
+以下示例使用已保存的 Gemini 配置 `Banana 3`。若只设置了 `MINT_IMAGE_API_KEY`，可用 `--no-app-config --api-mode gemini` 代替 `--profile 'Banana 3'`。单独切换协议会保留已有配置中的地址、密钥和模型，请确认三者匹配。
+
+```bash
+./bin/mint-image generate --profile 'Banana 3' -p '透明背景的薄荷叶' --background transparent --aspect-ratio 4:3 --image-size 2K --thinking-level medium
+./bin/mint-image generate --profile 'Banana 3' -p '分离背景、花瓶、花束和标题' --image ./poster.png --size auto --layer-mode raster --layer-count 4 --export-psd --output-dir ./layers
+./bin/mint-image generate --profile 'Banana 3' -p '将海报转换为文字可编辑的 SVG' --image ./poster.png --layer-mode svg --output-dir ./vector
+```
+
+- `--cutout` 至少需要一个 `--image`，可省略提示词。它与不透明背景、分层、JPEG、GIF 和 SVG 互斥。显式 `--size` 可覆盖自动尺寸。
+- 分层模式拒绝 `--output`。栅格模式只接受 PNG，背景固定为自动，保留不透明底图和透明前景。矢量模式自动选择 SVG 和非流式请求，支持文生图和图生图。
+- 两种分层模式均可用 `--export-psd`，须指定 `--output-dir`。命令行导出 SVG 的 PSD 需要 PNG 预览或可解码的内嵌位图。纯矢量文档缺少这些资源时，任务返回 `invalid_response`，已保存的 SVG 仍可从 `files` 获取。
+- Gemini 不发送 `outputMimeType`，单图指定 `--output` 时请使用 `.png`，使用 `--output-dir` 则按返回内容识别格式。模型、比例档位、图层编辑和 ZIP 导出见 [Gemini Nano Banana 指南](GEMINI_BANANA.md)。
+
 ## 配置参数
 
 配置优先级为命令行、对应环境变量、MintImage 已保存配置、默认值。
@@ -151,13 +173,22 @@ cat prompt.txt | ./bin/mint-image generate --prompt-file -
 | `--profile` | — | 已保存配置的名称或 ID；默认使用当前配置 |
 | `--settings-file` | `MINT_IMAGE_SETTINGS_FILE` | 默认自动查找桌面端配置；也适用于 `profiles` 命令 |
 | `--no-app-config` | — | 禁止自动读取已保存配置 |
-| `--base-url` | `MINT_IMAGE_BASE_URL` | 继承配置；无配置时为 `https://api.openai.com`；可带 `/v1` |
+| `--base-url` | `MINT_IMAGE_BASE_URL` | Gemini 默认 `https://generativelanguage.googleapis.com`，其他协议默认 `https://api.openai.com`。Images 可带 `/v1`，Responses 请填追加 `/v1/responses` 前的地址 |
 | `--api-key` | `MINT_IMAGE_API_KEY` | 继承配置；可通过参数或环境变量覆盖 |
 | `--model` / `-m` | `MINT_IMAGE_MODEL` | 继承配置；无配置时使用应用现有的协议默认模型。仅替换本次请求的模型，不改变 Base URL 和 Key |
-| `--api-mode` | — | 继承配置，未配置时 `images`；可选 `images_async`（异步任务）、`responses` |
-| `--prompt` / `-p` | — | 提示词；与 `--prompt-file` 二选一 |
+| `--api-mode` | — | 继承配置，未配置时 `images`，可选 `images_async`（异步任务）、`responses`、`gemini` |
+| `--prompt` / `-p` | — | 提示词，与 `--prompt-file` 二选一，抠图可省略 |
 | `--prompt-file` | — | UTF-8 文件，`-` 表示 stdin |
 | `--image` | — | 参考图路径，可重复 |
+| `--markup` | — | 透明 PNG 标注层，适用于支持标注的 Images 接口和 Gemini |
+| `--thinking-level` | — | Gemini 专用，继承配置。可选 `default`（模型默认）、`minimal`、`medium`、`high` |
+| `--background` | — | `auto`（默认）、`opaque`、`transparent`。透明背景不支持 JPEG 和 GIF |
+| `--cutout` | — | 从参考图抠图，默认透明 PNG，也可显式指定 `--format webp` |
+| `--layer-mode` | — | 默认 `none`。Gemini 支持 `raster`（PNG 图层）和 `svg`（分层 SVG） |
+| `--layer-count` | — | 仅 `raster`，目标层数为 3–6 的整数，省略时由模型决定 |
+| `--aspect-ratio` | — | Gemini 宽高比，如 `1:1`、`16:9`。与显式像素尺寸互斥 |
+| `--image-size` | — | Gemini 档位 `512`、`1K`、`2K`、`4K`、`8K`。可与宽高比或 `--size auto` 搭配，与显式像素尺寸互斥 |
+| `--export-psd` | — | 为分层任务额外保存 PSD，需要 `--output-dir` |
 | `--reasoning-effort` | — | Responses 思考等级；省略时继承配置，`default` 使用模型默认值 |
 | `--size` | — | `1024x1024`，也支持其他正整数 `宽x高` 或 `auto` |
 | `--quality` | — | `auto`，可选 `low`、`medium`、`high`、`xhigh`、`max`，取决于模型 |
@@ -179,7 +210,7 @@ cat prompt.txt | ./bin/mint-image generate --prompt-file -
 
 `--size` 指定请求的目标像素尺寸。部分 Responses 服务会自行决定输出分辨率。例如，实测请求 `1024x1024` 并在提示词中要求正方形时，服务端返回了 `1254x1254`。桌面端 Responses 配置中的「将尺寸和宽高比加入提示词」默认关闭，CLI 会继承该开关。开启后，文生图和图生图都会将具体尺寸及宽高比追加到提示词；选择 `--size auto` 时使用原提示词。该功能可引导构图比例，实际像素仍由服务端决定。
 
-任务要求精确尺寸时，Agent 应逐一读取 `results[].files[]` 中的图片并核对宽高，再报告是否满足要求。`ok: true` 表示任务成功，CLI 保存服务端原图，尺寸偏差也可能返回成功。
+任务要求精确尺寸时，Agent 应逐一读取 `results[].files[]` 中的图片并核对宽高，再报告是否满足要求。`ok: true` 表示任务成功，实际尺寸与请求值存在偏差时也可返回成功。
 
 除 `--help` 外，`stdout` 只输出一份 UTF-8 JSON 文档。`profiles` 返回配置列表，`generate` 返回任务结果。任务按编号排列；`index` 从 1 开始。`files` 是已完整保存的图片绝对路径。不要依赖文件名格式来推断任务编号，使用返回的 JSON 字段。
 
@@ -195,6 +226,32 @@ cat prompt.txt | ./bin/mint-image generate --prompt-file -
     {"index": 1, "ok": true, "files": ["/absolute/images/mint-id-1-1.png"], "elapsed_ms": 18200},
     {"index": 2, "ok": true, "files": ["/absolute/images/mint-id-2-1.png"], "elapsed_ms": 19100}
   ]
+}
+```
+
+分层任务在每个 `results[]` 对象中增加以下字段。单图的成功结果仍只有 `index`、`ok`、`files` 和 `elapsed_ms`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `files` | 按接口返回顺序保存的文件路径。栅格图层和 SVG 预览统一保存为 PNG |
+| `layers` | 与 `files` 一一对应，包含从 1 开始的 `index`、层名 `name`、类型 `kind`、`mime_type` 和绝对路径 `path` |
+| `composite_file` | 栅格模式下额外生成的合图 PNG。SVG 有扁平预览时指向 `files` 中的预览 PNG |
+| `psd_file` | 仅成功导出 PSD 时出现。PSD 与栅格合图均单列路径，不重复计入返回图层 |
+
+栅格图层按从底到顶排列，第一层为 `background`，其余为 `raster`。SVG 模式可按 `kind` 区分文档和预览，不依赖返回顺序。下方展示一个 SVG 任务的结果。
+
+```json
+{
+  "index": 1,
+  "ok": true,
+  "files": ["/out/mint-id-1-1.svg", "/out/mint-id-1-2.png"],
+  "layers": [
+    {"index": 1, "name": "矢量层", "kind": "svg", "mime_type": "image/svg+xml", "path": "/out/mint-id-1-1.svg"},
+    {"index": 2, "name": "合图预览", "kind": "composite", "mime_type": "image/png", "path": "/out/mint-id-1-2.png"}
+  ],
+  "composite_file": "/out/mint-id-1-2.png",
+  "psd_file": "/out/mint-id-1.psd",
+  "elapsed_ms": 18200
 }
 ```
 
@@ -290,22 +347,39 @@ API Key、Base URL 和 `--no-app-config` 不作为工具参数，模型调用工
 
 **`list_profiles`**：等同 `mint-image profiles`，列出已保存的生图配置。可选参数 `settings_file`。不联网，不消耗额度，不返回密钥。
 
-**`generate_image`**：生成或编辑图片并保存到本地。只有 `prompt` 必填，其他参数与 CLI 选项一一对应：
+**`cutout_image`** 将主体提取到透明 PNG。只需提供本地路径 `image`，可用 `prompt` 和 `markup_image` 指明保留区域。其他可选参数为 `profile`、`settings_file`、`model`、`api_mode`、`thinking_level`、`quality`、`timeout_seconds`、`output_path`、`output_dir`、`stream` 和 `include_image`。
+
+```json
+{"image":"/in/product.png","markup_image":"/in/circle.png","prompt":"保留瓶身和瓶盖","output_path":"/out/product.png"}
+```
+
+**`generate_image`** 生成、编辑、抠图或拆分图层。除 `cutout: true` 外，调用都需要 `prompt`。缺少提示词时返回 `invalid_arguments`。下方示例请求四层 PNG 和 PSD。
+
+```json
+{"profile":"Banana 3","api_mode":"gemini","prompt":"分离背景、花瓶、花束和标题","reference_images":["/in/poster.png"],"layer_mode":"raster","layer_count":4,"export_psd":true,"output_dir":"/out"}
+```
 
 | MCP 参数 | CLI 选项 | 说明 |
 | --- | --- | --- |
-| `prompt` | `--prompt` | 提示词，必填 |
+| `prompt` | `--prompt` | 提示词，抠图时可省略 |
 | `profile` | `--profile` | 配置名称或 ID，可通过 `list_profiles` 查询；默认使用当前配置 |
 | `settings_file` | `--settings-file` | 配置文件路径 |
 | `model` | `--model` | 仅本次调用使用的模型 |
-| `api_mode` | `--api-mode` | `images`、`images_async`、`responses`；默认继承配置 |
+| `api_mode` | `--api-mode` | `images`、`images_async`、`responses`、`gemini`，默认继承配置 |
+| `thinking_level` | `--thinking-level` | 仅 Gemini，`default`、`minimal`、`medium`、`high` |
+| `background` | `--background` | `auto`、`opaque`、`transparent` |
+| `cutout` | `--cutout` | 设为 `true` 时需提供非空 `reference_images` |
+| `layer_mode` | `--layer-mode` | `none`、`raster`、`svg`，分层需要 Gemini |
+| `layer_count` | `--layer-count` | 仅栅格分层，整数 3–6 |
+| `aspect_ratio` / `image_size` | `--aspect-ratio` / `--image-size` | Gemini 比例与档位，不能同时指定像素尺寸 |
+| `export_psd` | `--export-psd` | 分层时可设为 `true`，需要 `output_dir` 或 `MINT_IMAGE_OUTPUT_DIR` |
 | `reasoning_effort` | `--reasoning-effort` | 仅 Responses API |
 | `size` | `--size` | 默认 `1024x1024`，也可为其他 `宽x高` 或 `auto` |
 | `quality` | `--quality` | 默认 `auto` |
 | `output_format` | `--format` | 默认 `png`；可选 `jpeg`、`webp`、`gif`、`svg` |
 | `complexity` | `--complexity` | 仅 Images API |
 | `frame_count` / `frame_duration_ms` | `--frame-count` / `--frame-duration-ms` | 仅 GIF |
-| `svg_model` / `svg_reasoning_effort` | `--svg-model` / `--svg-reasoning-effort` | 仅 SVG |
+| `svg_model` / `svg_reasoning_effort` | `--svg-model` / `--svg-reasoning-effort` | 仅 Images API 的 SVG 绘制模型 |
 | `safety_identifier` | `--safety-identifier` | 最多 128 个字符 |
 | `reference_images` | `--image`（可重复） | 参考图路径数组，提供后执行图生图 |
 | `markup_image` | `--markup` | 第一张参考图的透明 PNG 标注层 |
@@ -316,17 +390,17 @@ API Key、Base URL 和 `--no-app-config` 不作为工具参数，模型调用工
 | `stream` | `--stream` / `--no-stream` | 默认继承配置 |
 | `include_image` | — | 仅 MCP：是否附带图片内容，默认 `true` |
 
-参数组合规则与 CLI 相同。例如，`output_path` 不能与 `output_dir` 或 `count > 1` 同时使用；GIF/SVG 仅支持 Images API 文生图。校验失败时，服务不会发出付费请求。
+参数组合规则与 CLI 相同。`output_path` 不能与分层模式、`output_dir` 或 `count > 1` 同时使用。校验失败时，服务不会发出付费请求。
 
 ### 返回结果
 
 - `content` 的第一项是 JSON 文本，`structuredContent` 是同一个对象，内容与 CLI 的 stdout 相同，字段含义见 [Agent 输出协议与错误](#agent-输出协议与错误)。
 - CLI 退出码不为 `0` 时（参数错误、接口失败、批量部分失败），`isError` 为 `true`。错误详情位于 `error` 或 `results[].error`；部分失败时，已保存的文件路径仍会返回。
-- 成功生成单张 PNG、JPEG、WebP 或 GIF，且文件不超过 3.75 MiB 时，结果还会附带 MCP 图像内容，模型可以直接查看。文件超过上限时，结果附带一条说明，图片只通过路径返回。SVG 和多张图片也只返回路径。传 `include_image: false` 可以关闭图片内容。
+- 成功生成单张 PNG、JPEG、WebP 或 GIF，且文件不超过 3.75 MiB 时，结果还会附带 MCP 图像内容，模型可以直接查看。文件超过上限时，结果附带一条说明，图片只通过路径返回。单个分层任务优先附带 `composite_file` 指向的 PNG，沿用同一大小上限。SVG 文档、PSD 和批量任务只返回路径。传 `include_image: false` 可以关闭图片内容。
 
 ### 路径与工作目录
 
-相对路径（`output_path`、`output_dir`、`reference_images`、`markup_image`、`settings_file`）以 MCP 服务进程的工作目录为基准。该目录由客户端决定：编程类 Agent 通常使用启动时的项目目录，部分桌面客户端可能使用系统目录或不可写目录。Agent 应尽量传绝对路径，也可以在客户端配置中设置 `MINT_IMAGE_OUTPUT_DIR`。返回的 `files` 始终是绝对路径。
+相对路径（`image`、`output_path`、`output_dir`、`reference_images`、`markup_image`、`settings_file`）以 MCP 服务进程的工作目录为基准。该目录由客户端决定：编程类 Agent 通常使用启动时的项目目录，部分桌面客户端可能使用系统目录或不可写目录。Agent 应尽量传绝对路径，也可以在客户端配置中设置 `MINT_IMAGE_OUTPUT_DIR`。返回的 `files` 始终是绝对路径。
 
 ### 超时与进度
 

@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:mcp_dart/mcp_dart.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/models/gemini_banana_models.dart';
+import '../core/models/generation_request.dart';
+import '../core/models/settings_model.dart';
 import '../core/version/app_version.dart';
 import 'cli_runner.dart';
 
@@ -14,6 +17,8 @@ const maxInlineImageBytes = 3840 * 1024;
 
 const _serverInstructions = '''MintImage 本地生图服务，复用 mint-image CLI 与桌面端已保存的生图配置。
 - list_profiles 只读取本地配置，不联网、不消耗额度；generate_image 默认使用桌面端当前选中的配置。
+- cutout_image 可直接从 image 路径抠图。generate_image 支持 Gemini Nano Banana 协议，Banana 3 可用 layer_mode 分层并通过 export_psd 导出 PSD。
+- 分层任务请使用 output_dir，读取 results[].layers、composite_file 与 psd_file 获取图层和合图。
 - 路径参数建议使用绝对路径；相对路径基于本服务进程的工作目录。结果 results[].files 为已保存图片的绝对路径，请以此为准。
 - 单次生图通常需要数十秒到数分钟。失败时根据 error.type 与 error.message 处理，不要自动反复重试付费请求。
 - 服务端可能返回与 size 不同的分辨率；有精确尺寸要求时读取图片核对实际宽高。''';
@@ -23,7 +28,7 @@ const mcpUsage = '''以 stdio 启动 MintImage 本地 MCP 服务（不启动 UI�
 用法:
   mint-image mcp
 
-工具: list_profiles、generate_image。
+可用工具有 list_profiles、generate_image 和 cutout_image。支持 Gemini Nano Banana 生图、抠图与 Banana 3 分层导出。
 环境变量: MINT_IMAGE_SETTINGS_FILE、MINT_IMAGE_BASE_URL、MINT_IMAGE_API_KEY、MINT_IMAGE_MODEL
   覆盖已保存配置；MINT_IMAGE_OUTPUT_DIR 设置未指定输出位置时的默认目录。
 ''';
@@ -71,32 +76,120 @@ McpServer createMintImageMcpServer({
     },
   );
 
+  final shared = <String, JsonSchema>{
+    'prompt': JsonSchema.string(description: '生图或编辑说明，抠图时可省略。', minLength: 1),
+    'profile': JsonSchema.string(
+      description: '已保存配置的名称或 ID，可通过 list_profiles 查询；省略时使用当前配置。',
+      minLength: 1,
+    ),
+    'settings_file': JsonSchema.string(
+      description: '可选的 MintImage 配置文件路径。',
+      minLength: 1,
+    ),
+    'model': JsonSchema.string(
+      description: '仅本次调用使用的模型名，覆盖所选配置的模型。',
+      minLength: 1,
+    ),
+    'api_mode': JsonSchema.string(
+      description: 'API 协议；省略时继承配置。',
+      enumValues: ImageGenerationApiMode.values
+          .map((mode) => mode.storageValue)
+          .toList(),
+    ),
+    'quality': JsonSchema.string(
+      description: '图片质量，默认 auto。',
+      enumValues: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
+    ),
+    'markup_image': JsonSchema.string(
+      description: '与第一张参考图同尺寸的透明 PNG 标注层，支持 Images 和 Gemini。',
+      minLength: 1,
+    ),
+    'timeout_seconds': JsonSchema.integer(
+      description: '每个任务的网络总超时秒数；默认继承 MintImage 设置或 600。',
+      minimum: 1,
+      maximum: 3600,
+    ),
+    'output_path': JsonSchema.string(
+      description:
+          '单张图片的目标文件路径，扩展名需与 output_format 一致；文件已存在时调用失败。不能与 output_dir 或 count > 1 同时使用。',
+      minLength: 1,
+    ),
+    'output_dir': JsonSchema.string(
+      description:
+          '输出目录，自动生成唯一文件名。默认使用 MINT_IMAGE_OUTPUT_DIR 环境变量，未设置时为服务工作目录下的 mint-image-output。',
+      minLength: 1,
+    ),
+    'stream': JsonSchema.boolean(description: '是否启用流式 API；默认继承配置。'),
+    'include_image': JsonSchema.boolean(
+      description: '是否在结果中附带图片内容，默认 true。只需要文件路径时设为 false 可减少响应体积。',
+    ),
+    'thinking_level': JsonSchema.string(
+      description: 'Gemini 思考等级，省略时继承配置。',
+      enumValues: GeminiThinkingLevel.values.map((e) => e.value).toList(),
+    ),
+  };
+  const annotations = ToolAnnotations(
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  );
+
+  Future<CallToolResult> generate(
+    Map<String, dynamic> arguments,
+    RequestHandlerExtra extra,
+  ) async {
+    final heartbeat = _startProgressHeartbeat(extra, progressInterval);
+    try {
+      return await _runCliTool(
+        _generationArguments(arguments, env),
+        env,
+        includeImage: arguments['include_image'] != false,
+      );
+    } finally {
+      heartbeat?.cancel();
+    }
+  }
+
   server.registerTool(
     'generate_image',
     title: 'Generate or edit an image',
     description:
-        '调用 MintImage 生成图片并保存到本地，返回与 CLI 相同的 JSON 结果（results[].files 为图片绝对路径）。'
-        '默认使用桌面端当前选中的配置；提供 reference_images 时执行图生图。'
-        '成功生成单张 PNG、JPEG、WebP 或 GIF 且不超过 3.75 MiB 时，同时以 MCP 图像内容返回。'
-        '路径参数建议使用绝对路径。',
+        '生成、编辑或抠图，支持 Gemini Nano Banana 与 Banana 3 栅格或 SVG 分层。'
+        '除 cutout 为 true 外必须提供 prompt。参考图请使用 reference_images。'
+        '返回 CLI JSON 和绝对路径，单次任务可附带不超过 3.75 MiB 的图片或合图预览。',
     inputSchema: JsonSchema.object(
       properties: {
-        'prompt': JsonSchema.string(description: '生图或编辑说明。', minLength: 1),
-        'profile': JsonSchema.string(
-          description: '已保存配置的名称或 ID，可通过 list_profiles 查询；省略时使用当前配置。',
-          minLength: 1,
+        ...shared,
+        'background': JsonSchema.string(
+          description: '背景模式，透明背景仅适用于支持透明通道的格式。',
+          enumValues: ImageBackground.values.map((e) => e.apiValue).toList(),
         ),
-        'settings_file': JsonSchema.string(
-          description: '可选的 MintImage 配置文件路径。',
-          minLength: 1,
+        'cutout': JsonSchema.boolean(
+          description: '一键抠图，需要 reference_images，可省略 prompt。',
         ),
-        'model': JsonSchema.string(
-          description: '仅本次调用使用的模型名，覆盖所选配置的模型。',
-          minLength: 1,
+        'layer_mode': JsonSchema.string(
+          description:
+              'Gemini Banana 3 分层，raster 输出 PNG 图层，svg 输出分层 SVG。请使用 output_dir。',
+          enumValues: ImageLayerMode.values.map((e) => e.storageValue).toList(),
         ),
-        'api_mode': JsonSchema.string(
-          description: 'API 协议；省略时继承配置。',
-          enumValues: ['images', 'images_async', 'responses'],
+        'layer_count': JsonSchema.integer(
+          description: '栅格分层的目标层数。',
+          minimum: 3,
+          maximum: 6,
+        ),
+        'aspect_ratio': JsonSchema.string(
+          description: 'Gemini 宽高比，不能同时指定像素尺寸。',
+          enumValues: GeminiAspectRatio.values.map((e) => e.apiValue).toList(),
+        ),
+        'image_size': JsonSchema.string(
+          description: 'Gemini 分辨率档位，不能同时指定像素尺寸。',
+          enumValues: GeminiImageSizeTier.values
+              .map((e) => e.apiValue)
+              .toList(),
+        ),
+        'export_psd': JsonSchema.boolean(
+          description: '分层时额外导出 PSD，需要 output_dir 或 MINT_IMAGE_OUTPUT_DIR。',
         ),
         'reasoning_effort': JsonSchema.string(
           description: 'Responses API 的推理强度，仅适用于 responses 协议。',
@@ -115,12 +208,8 @@ McpServer createMintImageMcpServer({
           description: '目标像素尺寸“宽x高”或 auto，默认 1024x1024。',
           minLength: 1,
         ),
-        'quality': JsonSchema.string(
-          description: '图片质量，默认 auto。',
-          enumValues: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
-        ),
         'output_format': JsonSchema.string(
-          description: '输出格式，默认 png。gif 和 svg 仅支持 Images API 文生图。',
+          description: '默认 png。GIF 需要 Images 文生图，Gemini 矢量分层自动使用 svg。',
           enumValues: ['png', 'jpeg', 'webp', 'gif', 'svg'],
         ),
         'complexity': JsonSchema.string(
@@ -138,7 +227,7 @@ McpServer createMintImageMcpServer({
           maximum: 2000,
         ),
         'svg_model': JsonSchema.string(
-          description: '可选 SVG 绘制模型 ID；仅用于 svg。',
+          description: '可选的 Images API SVG 绘制模型 ID。',
           minLength: 1,
         ),
         'svg_reasoning_effort': JsonSchema.string(
@@ -161,12 +250,8 @@ McpServer createMintImageMcpServer({
           description: '参考图片路径列表，提供后执行图生图。',
           items: JsonSchema.string(minLength: 1),
         ),
-        'markup_image': JsonSchema.string(
-          description: '第一张参考图的透明 PNG 标注层路径，尺寸需一致；仅 Images API。',
-          minLength: 1,
-        ),
         'count': JsonSchema.integer(
-          description: '独立请求数，每次请求一张图，默认 1。',
+          description: '独立请求数，默认 1。',
           minimum: 1,
           maximum: 20,
         ),
@@ -175,46 +260,31 @@ McpServer createMintImageMcpServer({
           minimum: 1,
           maximum: 10,
         ),
-        'timeout_seconds': JsonSchema.integer(
-          description: '每个任务的网络总超时秒数；默认继承 MintImage 设置或 600。',
-          minimum: 1,
-          maximum: 3600,
-        ),
-        'output_path': JsonSchema.string(
-          description:
-              '单张图片的目标文件路径，扩展名需与 output_format 一致；文件已存在时调用失败。不能与 output_dir 或 count > 1 同时使用。',
-          minLength: 1,
-        ),
-        'output_dir': JsonSchema.string(
-          description:
-              '输出目录，自动生成唯一文件名。默认使用 MINT_IMAGE_OUTPUT_DIR 环境变量，未设置时为服务工作目录下的 mint-image-output。',
-          minLength: 1,
-        ),
-        'stream': JsonSchema.boolean(description: '是否启用流式 API；默认继承配置。'),
-        'include_image': JsonSchema.boolean(
-          description: '是否在结果中附带图片内容，默认 true。只需要文件路径时设为 false 可减少响应体积。',
-        ),
       },
-      required: const ['prompt'],
     ),
-    annotations: const ToolAnnotations(
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
+    annotations: annotations,
+    callback: generate,
+  );
+
+  server.registerTool(
+    'cutout_image',
+    title: 'Cut out subject to transparent PNG',
+    description:
+        '一键抠图，将图片中的主体提取到透明 RGBA PNG 背景中。可用 prompt 说明目标主体与边缘风格，用 markup_image 圈选目标区域。',
+    inputSchema: JsonSchema.object(
+      properties: {
+        ...shared,
+        'image': JsonSchema.string(description: '待抠图的本地图片路径。', minLength: 1),
+      },
+      required: const ['image'],
     ),
-    callback: (arguments, extra) async {
-      final heartbeat = _startProgressHeartbeat(extra, progressInterval);
-      try {
-        return await _runCliTool(
-          _generationArguments(arguments, env),
-          env,
-          includeImage: arguments['include_image'] != false,
-        );
-      } finally {
-        heartbeat?.cancel();
-      }
-    },
+    annotations: annotations,
+    callback: (arguments, extra) => generate({
+      for (final key in shared.keys)
+        if (arguments.containsKey(key)) key: arguments[key],
+      'cutout': true,
+      'reference_images': [arguments['image']],
+    }, extra),
   );
 
   return server;
@@ -231,13 +301,23 @@ List<String> _generationArguments(
   Map<String, dynamic> arguments,
   Map<String, String> environment,
 ) {
-  final cliArguments = <String>['generate'];
+  final cliArguments = <String>[
+    'generate',
+    if (arguments['cutout'] == true) '--cutout',
+    if (arguments['export_psd'] == true) '--export-psd',
+  ];
   const optionNames = {
     'prompt': '--prompt',
     'profile': '--profile',
     'settings_file': '--settings-file',
     'model': '--model',
     'api_mode': '--api-mode',
+    'thinking_level': '--thinking-level',
+    'background': '--background',
+    'layer_mode': '--layer-mode',
+    'layer_count': '--layer-count',
+    'aspect_ratio': '--aspect-ratio',
+    'image_size': '--image-size',
     'reasoning_effort': '--reasoning-effort',
     'size': '--size',
     'quality': '--quality',
@@ -326,7 +406,7 @@ Future<CallToolResult> _runCliTool(
 
   final content = <Content>[TextContent(text: jsonEncode(decoded))];
   if (includeImage && exitCode == 0) {
-    final image = await _inlineImage(_resultFiles(decoded));
+    final image = await _inlineImage(decoded);
     if (image != null) content.add(image);
   }
   return CallToolResult(
@@ -337,9 +417,16 @@ Future<CallToolResult> _runCliTool(
 }
 
 /// Returns the image, a note explaining why it was not inlined, or null.
-Future<Content?> _inlineImage(List<String> files) async {
-  if (files.length != 1) return null;
-  final path = files.single;
+Future<Content?> _inlineImage(Map<String, dynamic> result) async {
+  final tasks = result['results'];
+  if (tasks is! List || tasks.length != 1) return null;
+  final task = tasks.single;
+  if (task is! Map) return null;
+  final files = task['files'];
+  final path =
+      task['composite_file'] ??
+      (files is List && files.length == 1 ? files.single : null);
+  if (path is! String) return null;
   final mimeType = _imageMimeType(path);
   if (mimeType == null) return null;
   try {
@@ -348,7 +435,7 @@ Future<Content?> _inlineImage(List<String> files) async {
     if (length > maxInlineImageBytes) {
       final mebibytes = (length / (1024 * 1024)).toStringAsFixed(1);
       return TextContent(
-        text: '图片大小 $mebibytes MiB，超过内联上限 3.75 MiB，未随结果返回；请读取 files 中的路径。',
+        text: '图片大小 $mebibytes MiB，超过内联上限 3.75 MiB，未随结果返回；请读取结果中的文件路径。',
       );
     }
     return ImageContent(
@@ -359,17 +446,6 @@ Future<Content?> _inlineImage(List<String> files) async {
     // Keep the successful file-path result if the file was moved after save.
     return null;
   }
-}
-
-List<String> _resultFiles(Map<String, dynamic> result) {
-  final tasks = result['results'];
-  if (tasks is! List) return const [];
-  return [
-    for (final task in tasks)
-      if (task is Map && task['files'] is List)
-        for (final path in task['files'] as List)
-          if (path is String) path,
-  ];
 }
 
 String? _imageMimeType(String path) =>

@@ -1,4 +1,5 @@
 import 'generation_request.dart';
+import 'image_layer.dart';
 
 enum ImageRecordStatus {
   pending('pending', '排队中'),
@@ -34,6 +35,11 @@ class ImageRecord {
     required this.height,
     required this.quality,
     required this.outputFormat,
+    this.background = 'auto',
+    this.layerMode = 'none',
+    this.layerCount,
+    this.layers = const <ImageLayer>[],
+    this.previewImagePath,
     this.frameCount = 9,
     this.frameDurationMs = 200,
     this.complexity,
@@ -71,6 +77,9 @@ class ImageRecord {
       height: request.resolvedHeight,
       quality: request.quality.apiValue,
       outputFormat: request.outputFormat.apiValue,
+      background: request.background.apiValue,
+      layerMode: request.layerMode.storageValue,
+      layerCount: request.layerCount,
       frameCount: request.frameCount,
       frameDurationMs: request.frameDurationMs,
       complexity: request.complexity?.apiValue,
@@ -99,6 +108,11 @@ class ImageRecord {
   final int height;
   final String quality;
   final String outputFormat;
+  final String background;
+  final String layerMode;
+  final int? layerCount;
+  final List<ImageLayer> layers;
+  final String? previewImagePath;
   final int frameCount;
   final int frameDurationMs;
   final String? complexity;
@@ -112,6 +126,13 @@ class ImageRecord {
   final int? durationMs;
   final bool usedSingleImageFallback;
   final bool isFavorite;
+
+  bool get hasLayers => layers.isNotEmpty;
+  bool get isRasterLayered => layerMode == 'raster';
+  bool get isSvgLayered => layerMode == 'svg';
+  bool get isTransparentBackground => background == 'transparent';
+  String? get displayThumbnailPath =>
+      previewImagePath?.isNotEmpty == true ? previewImagePath : resultImagePath;
 
   bool get isInProgress =>
       status == ImageRecordStatus.pending ||
@@ -146,6 +167,8 @@ class ImageRecord {
       status: ImageRecordStatus.cancelled,
       clearErrorMessage: true,
       clearResultImagePath: true,
+      clearPreviewImagePath: true,
+      layers: const [],
       clearResultImageUrl: true,
       clearResultB64: true,
       clearRawApiResponseValue: true,
@@ -174,6 +197,13 @@ class ImageRecord {
     int? height,
     String? quality,
     String? outputFormat,
+    String? background,
+    String? layerMode,
+    int? layerCount,
+    bool clearLayerCount = false,
+    List<ImageLayer>? layers,
+    String? previewImagePath,
+    bool clearPreviewImagePath = false,
     int? frameCount,
     int? frameDurationMs,
     String? complexity,
@@ -215,6 +245,13 @@ class ImageRecord {
       height: height ?? this.height,
       quality: quality ?? this.quality,
       outputFormat: outputFormat ?? this.outputFormat,
+      background: background ?? this.background,
+      layerMode: layerMode ?? this.layerMode,
+      layerCount: clearLayerCount ? null : layerCount ?? this.layerCount,
+      layers: layers ?? this.layers,
+      previewImagePath: clearPreviewImagePath
+          ? null
+          : previewImagePath ?? this.previewImagePath,
       frameCount: frameCount ?? this.frameCount,
       frameDurationMs: frameDurationMs ?? this.frameDurationMs,
       complexity: complexity ?? this.complexity,

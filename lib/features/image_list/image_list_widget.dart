@@ -11,6 +11,10 @@ class ImageListWidget extends ConsumerStatefulWidget {
     super.key,
     required this.onReusePrompt,
     required this.onReuseEdit,
+    this.onCutoutRecord,
+    this.onDecomposeLayersRecord,
+    this.onEditLayerPath,
+    this.onCutoutLayerPath,
     required this.onRegenerateRecord,
     required this.onRetryRecord,
     required this.onCancelRecord,
@@ -30,6 +34,10 @@ class ImageListWidget extends ConsumerStatefulWidget {
 
   final ValueChanged<ImageRecord> onReusePrompt;
   final ValueChanged<ImageRecord> onReuseEdit;
+  final ValueChanged<ImageRecord>? onCutoutRecord;
+  final ValueChanged<ImageRecord>? onDecomposeLayersRecord;
+  final ValueChanged<String>? onEditLayerPath;
+  final ValueChanged<String>? onCutoutLayerPath;
   final ValueChanged<ImageRecord> onRegenerateRecord;
   final ValueChanged<ImageRecord> onRetryRecord;
   final ValueChanged<String> onCancelRecord;
@@ -152,6 +160,15 @@ class _ImageListWidgetState extends ConsumerState<ImageListWidget> {
                 ),
                 onReusePrompt: () => widget.onReusePrompt(record),
                 onReuseEdit: () => widget.onReuseEdit(record),
+                onCutout: widget.onCutoutRecord == null
+                    ? null
+                    : () => widget.onCutoutRecord!(record),
+                onCutoutRecord: widget.onCutoutRecord,
+                onDecomposeLayers: widget.onDecomposeLayersRecord == null
+                    ? null
+                    : () => widget.onDecomposeLayersRecord!(record),
+                onEditLayerPath: widget.onEditLayerPath,
+                onCutoutLayerPath: widget.onCutoutLayerPath,
                 onRegenerate: () => widget.onRegenerateRecord(record),
                 onRetry: () => widget.onRetryRecord(record),
                 onCancel: () => widget.onCancelRecord(record.id),

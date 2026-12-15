@@ -1,7 +1,95 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mint_image/core/models/generation_request.dart';
+import 'package:mint_image/core/models/settings_model.dart';
 
 void main() {
+  test(
+    'Gemini validates layered requests without changing old API callers',
+    () {
+      const gemini = ImageGenerationApiMode.gemini;
+      final base = GenerationRequest.fromJson({
+        'imagePaths': ['source.png'],
+        'markupPath': 'mark.png',
+      });
+      final svg = base.copyWith(
+        outputFormat: ImageOutputFormat.svg,
+        layerMode: ImageLayerMode.svg,
+      );
+      expect(svg.validate(usesResponsesApi: true, apiMode: gemini), isNull);
+      expect(
+        svg
+            .copyWith(imagePaths: [], clearMarkupPath: true)
+            .validate(apiMode: gemini),
+        isNull,
+      );
+      expect(svg.validate(), contains('Gemini'));
+      expect(
+        svg.copyWith(imagePaths: ['ref.SVG']).validate(apiMode: gemini),
+        contains('参考图'),
+      );
+      for (final invalid in [
+        base.copyWith(outputFormat: ImageOutputFormat.gif),
+        base.copyWith(outputFormat: ImageOutputFormat.svg),
+        base.copyWith(complexity: ImageComplexity.low),
+        svg.copyWith(svgOptions: const SvgOptions(model: 'author')),
+        svg.copyWith(layerCount: 3),
+        base.copyWith(layerMode: ImageLayerMode.raster, layerCount: 7),
+        base.copyWith(layerMode: ImageLayerMode.raster, layerCount: 2),
+      ]) {
+        expect(invalid.validate(apiMode: gemini), isNotNull);
+      }
+      final raster = base.copyWith(
+        background: ImageBackground.transparent,
+        layerMode: ImageLayerMode.raster,
+        layerCount: 3,
+        aspectRatio: '2:3',
+        imageSize: '4K',
+      );
+      expect(raster.validate(apiMode: gemini), isNull);
+      final restored = GenerationRequest.fromJson(raster.toJson());
+      expect(restored.toJson(), raster.toJson());
+      final cleared = restored.copyWith(
+        clearLayerCount: true,
+        clearAspectRatio: true,
+        clearImageSize: true,
+      );
+      expect([
+        cleared.layerCount,
+        cleared.aspectRatio,
+        cleared.imageSize,
+      ], everyElement(isNull));
+    },
+  );
+
+  test(
+    'cutout and layering prompts require actual alpha and precise alignment',
+    () {
+      final prompt = buildCutoutPrompt(userPrompt: 'bottle', hasMarkup: true);
+      for (final word in [
+        'bottle',
+        'marked',
+        'RGBA',
+        'checkerboard',
+        'markup',
+      ]) {
+        expect(prompt, contains(word));
+      }
+      final layers = buildRasterLayeringPrompt(
+        userPrompt: 'city',
+        hasAttachments: false,
+      );
+      for (final word in [
+        'city',
+        '3 to 6',
+        'Layer 1',
+        'inpaint',
+        'coordinates',
+      ]) {
+        expect(layers, contains(word));
+      }
+    },
+  );
+
   group('GenerationRequest', () {
     for (final format in [ImageOutputFormat.gif, ImageOutputFormat.svg]) {
       test(

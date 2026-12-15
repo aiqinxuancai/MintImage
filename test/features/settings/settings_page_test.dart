@@ -8,6 +8,128 @@ import 'package:mint_image/features/settings/settings_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  Future<void> switchMode(
+    WidgetTester tester,
+    ImageGenerationApiMode mode,
+  ) async {
+    final dropdown = find.byType(
+      DropdownButtonFormField<ImageGenerationApiMode>,
+    );
+    await tester.ensureVisible(dropdown);
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(mode.label).last);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Gemini switches defaults and persists a preset and thinking level',
+    (tester) async {
+      final container = await _pumpSettingsPage(tester, const Size(1280, 1100));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('image-api')),
+          matching: find.byTooltip('编辑'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await switchMode(tester, ImageGenerationApiMode.gemini);
+      expect(
+        find.text('https://generativelanguage.googleapis.com'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          '/v1beta/models/gemini-nano-banana-3:generateContent',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('streamGenerateContent'), findsOneWidget);
+      final thinking = find.byType(
+        DropdownButtonFormField<GeminiThinkingLevel>,
+      );
+      await tester.tap(thinking);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('medium').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('gemini-3-pro-image'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('/models/gemini-3-pro-image:generateContent'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.text('高级设置'));
+      await tester.tap(find.text('高级设置'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('x-goog-api-key'), findsOneWidget);
+      expect(find.byKey(const Key('safety-identifier-field')), findsNothing);
+      await tester.ensureVisible(find.text('保存'));
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      final profile = container.read(settingsProvider).activeProfile;
+      expect(profile.apiMode, ImageGenerationApiMode.gemini);
+      expect(profile.model, 'gemini-3-pro-image');
+      expect(profile.geminiThinkingLevel, GeminiThinkingLevel.medium);
+    },
+  );
+
+  testWidgets(
+    'invalid Gemini relay URL blocks saving and does not break preview',
+    (tester) async {
+      final container = await _pumpSettingsPage(tester, const Size(1280, 1100));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('image-api')),
+          matching: find.byTooltip('编辑'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await switchMode(tester, ImageGenerationApiMode.gemini);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Base URL'),
+        'https://host/relay?x=1',
+      );
+      await tester.pump();
+      await tester.ensureVisible(find.text('保存'));
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不能包含凭据'), findsWidgets);
+      expect(
+        container.read(settingsProvider).activeProfile.apiMode,
+        ImageGenerationApiMode.images,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('protocol round trips preserve custom relay and model', (
+    tester,
+  ) async {
+    const relay = 'https://relay.example/api';
+    await _pumpSettingsPage(
+      tester,
+      const Size(1280, 1100),
+      settings: _settings.copyWith(
+        profiles: [_apiProfile.copyWith(baseUrl: relay, model: 'custom-model')],
+      ),
+    );
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('image-api')),
+        matching: find.byTooltip('编辑'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final mode in [
+      ImageGenerationApiMode.gemini,
+      ImageGenerationApiMode.images,
+    ]) {
+      await switchMode(tester, mode);
+      expect(find.text(relay), findsOneWidget);
+      expect(find.text('custom-model'), findsOneWidget);
+    }
+  });
+
   testWidgets('Responses settings follow the selected image protocol', (
     tester,
   ) async {

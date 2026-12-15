@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api/openai_client.dart';
+import '../../core/models/gemini_banana_models.dart';
 import '../../core/models/settings_model.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/settings_provider.dart';
@@ -27,6 +28,7 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
   bool _obscureApiKey = true;
   final _safetyIdentifierController = TextEditingController();
   bool _fetchingModels = false;
+  late GeminiThinkingLevel _thinkingLevel;
   late ResponsesReasoningEffort _reasoningEffort;
   bool _useStreaming = false;
   late bool _includeSizeInPrompt;
@@ -45,11 +47,13 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
     _nameController.text =
         profile?.name ?? '配置 ${settings.profiles.length + 1}';
     _apiMode = profile?.apiMode ?? ImageGenerationApiMode.images;
+    _thinkingLevel =
+        profile?.geminiThinkingLevel ?? GeminiThinkingLevel.defaultValue;
     _reasoningEffort =
         profile?.reasoningEffort ?? ResponsesReasoningEffort.defaultValue;
     _includeSizeInPrompt = profile?.includeSizeInPrompt ?? false;
     _useStreaming = profile?.useStreaming ?? false;
-    _baseUrlController.text = profile?.baseUrl ?? 'https://api.openai.com';
+    _baseUrlController.text = profile?.baseUrl ?? _apiMode.defaultBaseUrl;
     _apiKeyController.text = profile?.apiKey ?? '';
     _modelController.text = profile?.model ?? _apiMode.defaultModel;
     _safetyIdentifierController.text = profile?.safetyIdentifier ?? '';
@@ -85,7 +89,12 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
       model: _modelController.text,
       apiMode: _apiMode,
     );
-    final finalUrl = previewProfile.generationEndpoint;
+    final gemini = _apiMode == ImageGenerationApiMode.gemini;
+    final finalUrl =
+        validateApiBaseUrl(previewProfile.baseUrl) ??
+        (gemini
+            ? previewProfile.geminiEndpoint(streaming: _useStreaming)
+            : previewProfile.generationEndpoint);
 
     return Scaffold(
       appBar: AppBar(title: Text(_editingProfile == null ? '新增配置' : '编辑配置')),
@@ -131,12 +140,7 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                     TextFormField(
                       controller: _baseUrlController,
                       decoration: const InputDecoration(labelText: 'Base URL'),
-                      validator: (value) {
-                        if (value == null || value.trim().isEmpty) {
-                          return '请输入 Base URL';
-                        }
-                        return null;
-                      },
+                      validator: (value) => validateApiBaseUrl(value ?? ''),
                     ),
                     const SizedBox(height: 10),
                     Container(
@@ -176,12 +180,16 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                     const SizedBox(height: 14),
                     DropdownButtonFormField<ImageGenerationApiMode>(
                       initialValue: _apiMode,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: '生图 API'),
                       items: [
                         for (final mode in ImageGenerationApiMode.values)
                           DropdownMenuItem(
                             value: mode,
-                            child: Text(mode.label),
+                            child: Text(
+                              mode.label,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                       ],
                       onChanged: (mode) {
@@ -191,6 +199,13 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                         setState(() {
                           final previousMode = _apiMode;
                           _apiMode = mode;
+                          _modelListCancelToken?.cancel();
+                          _fetchingModels = false;
+                          final url = _baseUrlController.text.trim();
+                          if (url.isEmpty ||
+                              url == previousMode.defaultBaseUrl) {
+                            _baseUrlController.text = mode.defaultBaseUrl;
+                          }
                           final model = _modelController.text.trim();
                           if (model.isEmpty ||
                               model == previousMode.defaultModel) {
@@ -200,6 +215,33 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                         });
                       },
                     ),
+                    if (gemini) ...[
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<GeminiThinkingLevel>(
+                        initialValue: _thinkingLevel,
+                        decoration: const InputDecoration(
+                          labelText: '思考等级',
+                          helperText: '适用于 Nano Banana 2 / Pro / 3，具体等级由模型决定。',
+                          helperMaxLines: 2,
+                        ),
+                        items: [
+                          for (final level in GeminiThinkingLevel.values)
+                            DropdownMenuItem(
+                              value: level,
+                              child: Text(
+                                level == GeminiThinkingLevel.defaultValue
+                                    ? '模型默认'
+                                    : level.value,
+                              ),
+                            ),
+                        ],
+                        onChanged: (value) {
+                          if (value != null) {
+                            setState(() => _thinkingLevel = value);
+                          }
+                        },
+                      ),
+                    ],
                     if (_apiMode == ImageGenerationApiMode.responses) ...[
                       const SizedBox(height: 14),
                       DropdownButtonFormField<ResponsesReasoningEffort>(
@@ -239,7 +281,9 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('流式请求'),
                       subtitle: Text(
-                        _apiMode == ImageGenerationApiMode.imagesAsync
+                        gemini
+                            ? '启用后使用 streamGenerateContent 流式接收；SVG 分层自动使用非流式'
+                            : _apiMode == ImageGenerationApiMode.imagesAsync
                             ? '异步模式会提交任务并自动查询结果'
                             : '启用后逐步接收结果，可降低超时风险',
                       ),
@@ -263,6 +307,30 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                         return null;
                       },
                     ),
+                    if (gemini) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final preset in geminiNanoBananaPresets)
+                            ChoiceChip(
+                              label: Text(
+                                preset.model,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              tooltip:
+                                  '${preset.label} · ${preset.description}',
+                              selected:
+                                  _modelController.text.trim() == preset.model,
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  _modelController.text = preset.model,
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -276,20 +344,25 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
                   collapsedShape: const Border(),
                   childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
                   children: [
-                    TextFormField(
-                      key: const Key('safety-identifier-field'),
-                      controller: _safetyIdentifierController,
-                      maxLength: 128,
-                      decoration: const InputDecoration(
-                        labelText: '安全标识（可选）',
-                        helperText:
-                            'safety_identifier · 留空不发送。建议使用稳定的匿名 ID 或哈希，避免填写姓名、邮箱。',
-                        helperMaxLines: 3,
+                    if (gemini)
+                      const Text(
+                        'Gemini 使用 x-goog-api-key 认证。支持自定义中转 Base URL，请确认中转服务支持原生 Gemini API。',
+                      )
+                    else
+                      TextFormField(
+                        key: const Key('safety-identifier-field'),
+                        controller: _safetyIdentifierController,
+                        maxLength: 128,
+                        decoration: const InputDecoration(
+                          labelText: '安全标识（可选）',
+                          helperText:
+                              'safety_identifier · 留空不发送。建议使用稳定的匿名 ID 或哈希，避免填写姓名、邮箱。',
+                          helperMaxLines: 3,
+                        ),
+                        validator: (value) => (value?.trim().length ?? 0) > 128
+                            ? '最多 128 个字符'
+                            : null,
                       ),
-                      validator: (value) => (value?.trim().length ?? 0) > 128
-                          ? '最多 128 个字符'
-                          : null,
-                    ),
                   ],
                 ),
               ),
@@ -314,6 +387,7 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
       final created = await notifier.addProfile(
         includeSizeInPrompt: _includeSizeInPrompt,
         reasoningEffort: _reasoningEffort,
+        geminiThinkingLevel: _thinkingLevel,
         safetyIdentifier: _safetyIdentifierController.text.trim(),
         name: _nameController.text.trim(),
         baseUrl: _baseUrlController.text.trim(),
@@ -329,6 +403,7 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
         existing.copyWith(
           includeSizeInPrompt: _includeSizeInPrompt,
           reasoningEffort: _reasoningEffort,
+          geminiThinkingLevel: _thinkingLevel,
           safetyIdentifier: _safetyIdentifierController.text.trim(),
           name: _nameController.text.trim(),
           baseUrl: _baseUrlController.text.trim(),
@@ -354,8 +429,9 @@ class _ApiProfileEditPageState extends ConsumerState<ApiProfileEditPage> {
 
     final baseUrl = _baseUrlController.text.trim();
     final apiKey = _apiKeyController.text.trim();
-    if (baseUrl.isEmpty) {
-      _showMessage('请输入 Base URL 后再获取模型列表。');
+    final error = validateApiBaseUrl(baseUrl);
+    if (error != null) {
+      _showMessage(error);
       return;
     }
     if (apiKey.isEmpty) {

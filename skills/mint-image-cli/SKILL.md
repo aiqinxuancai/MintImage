@@ -1,14 +1,14 @@
 ---
 name: mint-image-cli
 description: >-
-  使用 MintImage CLI（mint-image / mint-image.exe）通过命令行生成或编辑图像，支持文生图、图生图、透明 PNG 标注引导、批量并行、GIF 动画与 SVG 矢量图，以及列出并选择 MintImage 桌面端已保存的 API 配置。当用户需要通过命令行或 MintImage CLI 调用 AI 生图/改图、临时切换模型或配置、批量出图、或解析其 JSON 输出与错误码时使用此 skill。
+  使用 MintImage CLI（mint-image / mint-image.exe）通过命令行生成、编辑或抠图，支持文生图、图生图、AI 原生透明背景与一键主体抠图（--cutout）、透明 PNG 标注引导、批量并行、GIF 动画与 SVG 矢量图、Gemini Nano Banana 系列原生生图（--api-mode gemini）以及 Banana 3 栅格/SVG 双模式分层与 PSD 导出，以及列出并选择 MintImage 桌面端已保存的 API 配置。当用户需要通过命令行或 MintImage CLI 调用 AI 生图/改图/抠图/分层、临时切换模型或配置、批量出图、或解析其 JSON 输出与错误码时使用此 skill。
 ---
 
 # MintImage CLI
 
 使用 `mint-image`（Windows 为 `mint-image.exe`，macOS 为 `mint-image`）在无 GUI 模式下执行 AI 生图与改图。CLI 不启动 Flutter 界面、不写入应用历史数据库、也不修改桌面端已保存配置，所有任务完成后立即退出。
 
-> 如果当前环境已接入 MintImage MCP 服务（可以看到 `generate_image`、`list_profiles` 工具），可直接调用这些工具；参数与本文 CLI 选项一一对应（如 `output_format` ↔ `--format`、`reference_images` ↔ `--image`），返回相同的 JSON 结果。本 skill 介绍通过 shell 调用 CLI 的方式。
+> 如果当前环境已接入 MintImage MCP 服务（可以看到 `list_profiles`、`generate_image`、`cutout_image` 工具），可直接调用这些工具；参数与本文 CLI 选项一一对应（如 `output_format` ↔ `--format`、`reference_images` ↔ `--image`、`markup_image` ↔ `--markup`，`cutout_image` 对应一键 `--cutout`），返回相同的 JSON 结果，并在单任务图片或合图 ≤ 3.75 MiB 时附带内联预览图。本 skill 介绍通过 shell 调用 CLI 的方式。
 
 ## 1. 定位或获取 CLI 入口
 
@@ -64,7 +64,7 @@ CLI 默认自动读取当前系统用户在 MintImage 桌面端保存并选中�
 mint-image profiles
 ```
 
-- 返回 JSON 中的 `profiles[]` 仅包含公开字段（`id`、`name`、`base_url`、`model`、`api_mode`、`stream`、`is_active`、`has_api_key`），**绝不输出 API Key**。
+- 返回 JSON 中的 `profiles[]` 仅包含公开字段（`id`、`name`、`base_url`、`model`、`api_mode`、`stream`、`is_active`、`has_api_key`，以及 `gemini` 配置的 `gemini_thinking_level`），**绝不输出 API Key**。
 - 检查目标配置的 `has_api_key` 为 `true`；若要切换非当前配置，使用 `--profile "<名称或ID>"`（存在同名配置时必须使用 `id`）。
 - 若未配置桌面端或需要完全隔离，使用 `--no-app-config` 并通过环境变量提供 `MINT_IMAGE_API_KEY`、`MINT_IMAGE_BASE_URL`、`MINT_IMAGE_MODEL`（尽量避免在命令行明文传递 `--api-key`）。
 - 配置优先级：**命令行参数 > `MINT_IMAGE_*` 环境变量 > MintImage 已保存配置 > 默认值**。
@@ -134,6 +134,45 @@ cat prompt.txt | mint-image generate --prompt-file - --output-dir ./images
 mint-image generate --profile '我的生图配置' -m gpt-image-2.6-sunburst --prompt '薄荷色的猫'
 ```
 
+#### 透明背景与一键抠图
+
+```bash
+# AI 原生透明背景生成（支持 OpenAI Images / Responses / OpenRouter 与 Gemini；不适用 jpeg / gif）
+mint-image generate --prompt '一只可爱的薄荷色卡通猫贴纸，主体居中' \
+  --background transparent --format png \
+  --output ./sticker.png
+
+# 一键主体抠图（必须提供 --image；可省略 --prompt，默认透明背景与 --size auto）
+mint-image generate --cutout --image ./product.jpg --output ./subject.png
+
+# 结合提示词或透明 PNG 标注层圈选目标区域抠图（Images API 与 Gemini 均支持）
+mint-image generate --cutout \
+  --image ./photo.jpg --markup ./circle.png \
+  --prompt '仅保留红圈中的陶瓷杯并保持干净边缘' \
+  --output ./cup-cutout.png
+```
+
+#### Gemini Nano Banana 生图与 Banana 3 双模式分层
+
+```bash
+# Gemini 原生生图（默认模型 gemini-nano-banana-3，默认地址 https://generativelanguage.googleapis.com）
+mint-image generate --api-mode gemini --model gemini-nano-banana-3 \
+  --prompt '赛博朋克风格雨夜街头拉面摊，电影级光影' \
+  --aspect-ratio 16:9 --image-size 2K --thinking-level medium \
+  --output ./ramen.png
+
+# Banana 3 栅格分层 + PSD 导出（输出 3–6 张独立全画幅 PNG 图层、合图与可编辑 PSD；必须用 --output-dir）
+mint-image generate --api-mode gemini --model gemini-nano-banana-3 \
+  --prompt '极简咖啡品牌海报，前景拿铁杯、中景飘浮咖啡豆、柔和背景' \
+  --layer-mode raster --layer-count 4 --export-psd \
+  --output-dir ./poster-layers
+
+# Banana 3 矢量分层 SVG（imageConfig.task = SVG_LAYERING，支持文生图和图生图，自动关闭流式）
+mint-image generate --api-mode gemini --model gemini-nano-banana-3 \
+  --prompt '夏日音乐节海报，含大标题文字与渐变几何图形' \
+  --layer-mode svg --output-dir ./svg-layers
+```
+
 #### GPT Image 2.6 高级输出（GIF / SVG / 标注引导）
 
 ```bash
@@ -149,7 +188,7 @@ mint-image generate --api-mode images --model gpt-image-2.6-sunburst \
   --format svg --complexity high \
   --output ./leaf.svg
 
-# 透明 PNG 标注引导编辑（Images API 图生图；尺寸须与第一张参考图 EXIF 校正后一致）
+# 透明 PNG 标注引导编辑（支持 Images API 与 Gemini 图生图；尺寸须与第一张参考图 EXIF 校正后一致）
 mint-image generate --api-mode images \
   --prompt '将红圈区域改为薄荷绿陶瓷杯' \
   --image ./photo.jpg --markup ./markup.png \
@@ -170,20 +209,27 @@ mint-image generate --api-mode images \
 
 #### 必须执行的验证步骤
 
-1. **核对 JSON 与文件路径**：解析 `stdout` JSON，检查 `ok`、`succeeded`、`failed` 及每个 `results[i].ok`；**始终使用 `results[i].files[]` 返回的绝对路径**，不要根据命名规则猜测文件路径。
-2. **精确尺寸核验**：`--size` 仅表示请求目标尺寸，部分服务端（尤其是 Responses API）可能返回不同分辨率且仍返回 `ok: true`。若用户要求精确像素宽高，**必须读取实际生成图片的像素尺寸核对后再回报**。
-3. **GIF 动画参数核验**：部分中转服务可能忽略 `frame_count` / `frame_duration_ms` 并返回默认 9 帧 / 200 ms。若任务对帧数或帧时长有严格要求，生成后应解码核对实际帧数与延迟。
+1. **核对 JSON 与文件路径**：解析 `stdout` JSON，检查 `ok`、`succeeded`、`failed` 及每个 `results[i].ok`；**始终使用 `results[i].files[]` 返回的绝对路径**，不要根据命名规则猜测文件路径。开启 `--layer-mode` 时，另读取 `results[i].layers[]`（含每层的 `index`、`name`、`kind`、`mime_type`、`path`）、`results[i].composite_file`（栅格分层的合成 PNG 或 SVG 分层的预览 PNG）及 `results[i].psd_file`（启用 `--export-psd` 时）。
+2. **精确尺寸核验**：`--size` 仅表示请求目标尺寸，部分服务端（尤其是 Responses API 和 Gemini 按比例/档位返回时）可能返回不同分辨率且仍返回 `ok: true`。若用户要求精确像素宽高，**必须读取实际生成图片的像素尺寸核对后再回报**。
+3. **透明通道 / 分层与 GIF 核验**：
+   - 抠图或 `--background transparent` 任务，如需确认透明效果，应检查输出 PNG/WebP 是否包含有效透明像素（Alpha 通道）；分层任务核对 `layers[]` 数量及 `composite_file` / `psd_file` 是否落盘。
+   - 部分中转服务可能忽略 `frame_count` / `frame_duration_ms` 并返回默认 9 帧 / 200 ms。若 GIF 任务对帧数或帧时长有严格要求，生成后应解码核对实际帧数与延迟。
 4. **敏感信息保护**：CLI 会对错误输出中的密钥与 `Bearer` 令牌自动脱敏为 `[REDACTED]`；不要在回复或日志中暴露明文 API Key。
 
 ## 3. 关键约束速查（避免退出码 2）
 
-- `--prompt` 与 `--prompt-file` 必须且只能提供一个，去空白后不能为空。
+- `--prompt` 与 `--prompt-file` 不能同时提供；**除 `--cutout` 外**必须提供其一，去空白后不能为空。
 - `--no-app-config` 不能与 `--profile` 或 `--settings-file` 同时使用。
-- `--size`、`--quality`、`--format` **不继承**桌面端上次生成选择，CLI 默认值固定为 `1024x1024`、`auto`、`png`。
-- `--format gif` 和 `--format svg` 仅支持 Images API（`images` / `images_async`）文生图，禁止与 `--image` 或 `--api-mode responses` 组合，且会自动关闭本次流式。
+- `--size`、`--quality`、`--format` **不继承**桌面端上次生成选择，CLI 默认值固定为 `1024x1024`、`auto`、`png`；但启用 `--cutout`、或传入 `--aspect-ratio` / `--image-size` 且未显式指定 `--size` 时，尺寸自动为 `auto`；启用 `--layer-mode svg` 且未显式指定 `--format` 时，格式自动为 `svg`。
+- `--background transparent` 禁止与 `--format jpeg` 或 `--format gif` 同时使用。
+- `--cutout` 必须提供至少一张 `--image`，强制透明背景，仅允许 `png` 或 `webp`（在 `--api-mode gemini` 下使用单文件 `--output` 仅允许 `.png`），禁止与 `--background opaque` 或 `--layer-mode raster|svg` 组合。
+- `--thinking-level`、`--aspect-ratio`、`--image-size`、`--layer-mode` 仅适用于 `--api-mode gemini`；`--aspect-ratio` / `--image-size` 不可与显式像素 `--size`（非 `auto`）同用。
+- `--layer-mode raster|svg` 必须使用 `--output-dir`（禁与 `--output` 同用）；`--layer-count`（3–6）仅用于 `raster` 且必须为 `--format png`；`--export-psd` 必须同时指定 `--layer-mode raster|svg` 与 `--output-dir`。
+- 已知官方 Gemini 模型会在发请求前校验能力（如分层 / `8K` / 自定义像素仅限 `gemini-nano-banana-3`，`512` 仅限 `gemini-3.1-flash-image`，`gemini-2.5-flash-image` 仅 `1K` 且不支持思考等级）；自定义中转模型别名跳过预检直接透传。
+- `--format gif` 仅支持 Images API（`images` / `images_async`）文生图（禁 `--image`、`responses`、`gemini`）；OpenAI `--format svg` 仅支持 Images API 文生图；Gemini 的 SVG 须通过 `--api-mode gemini --layer-mode svg` 启用（支持文生图与图生图）。以上模式均会自动关闭本次流式。
 - `--frame-count`（2–64）与 `--frame-duration-ms`（20–2000）仅适用于 `--format gif`。
-- `--svg-reasoning-effort` 必须与 `--format svg` 和非空 `--svg-model` 同时使用。
-- `--complexity` 和 `--markup` 仅适用于 Images API，禁止用于 `--api-mode responses`；`--reasoning-effort` 仅适用于 `--api-mode responses`。
+- `--svg-reasoning-effort` 必须与 `--format svg` 和非空 `--svg-model` 同时使用（仅 OpenAI Images API，禁用于 `gemini`）。
+- `--complexity` 仅适用于 Images API（禁用于 `responses` 与 `gemini`）；`--reasoning-effort` 仅适用于 `responses`；`--markup` 支持 Images API（`images` / `images_async`）与 `gemini` 图生图（含 `--cutout`），禁用于 `responses` 与 OpenRouter。
 - 禁止将 `.svg` 文件作为 `--image` 参考图。
 - OpenRouter（`openrouter.ai`）不支持 `gif`、`--markup`、`--svg-model`，且参考图最多 16 张。
 

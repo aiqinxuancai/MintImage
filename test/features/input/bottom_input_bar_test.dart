@@ -24,6 +24,293 @@ import 'package:mint_image/features/input/bottom_input_bar.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  final gemini = _apiProfile.copyWith(
+    apiMode: ImageGenerationApiMode.gemini,
+    model: 'gemini-nano-banana-3',
+  );
+  final geminiSettings = _settings.copyWith(
+    profiles: [gemini],
+    lastComplexity: ImageComplexity.high,
+    lastSvgOptions: const SvgOptions(model: 'author'),
+    lastBackground: ImageBackground.transparent,
+    lastLayerMode: ImageLayerMode.raster,
+    lastLayerCount: 4,
+  );
+
+  for (final dimension in [512, 1311, 8192]) {
+    testWidgets(
+      'switching from Gemini ${dimension}px to Images resets size to auto',
+      (tester) async {
+        GenerationRequest? result;
+        await _pumpInputBar(
+          tester,
+          settings: geminiSettings.copyWith(
+            profiles: [gemini, _apiProfile2],
+            lastSizePreset: SizePreset.custom,
+            lastCustomWidth: dimension,
+            lastCustomHeight: dimension,
+          ),
+          onSubmit: (request) async => result = request,
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(BottomInputBar)),
+        );
+        await container
+            .read(settingsProvider.notifier)
+            .setActiveProfile(_apiProfile2.id);
+        await tester.pump();
+        await tester.enterText(find.byKey(const Key('prompt-input')), 'a leaf');
+        await tester.tap(find.byKey(const Key('submit-generation-button')));
+        await tester.pump();
+        expect(result!.apiProfileId, _apiProfile2.id);
+        expect(result!.sizePreset, SizePreset.auto);
+      },
+    );
+  }
+
+  testWidgets('layering on a known older Gemini model fails before submit', (
+    tester,
+  ) async {
+    var calls = 0;
+    await _pumpInputBar(
+      tester,
+      settings: geminiSettings.copyWith(
+        profiles: [gemini.copyWith(model: 'gemini-3-pro-image')],
+      ),
+      onSubmit: (request) async {
+        calls++;
+      },
+    );
+    await tester.enterText(find.byKey(const Key('prompt-input')), 'a leaf');
+    await tester.tap(find.byKey(const Key('submit-generation-button')));
+    await tester.pump();
+    expect(calls, 0);
+    expect(find.textContaining('gemini-nano-banana-3'), findsOneWidget);
+  });
+
+  testWidgets('delayed failure after unmount does not use a disposed context', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    var submitting = false;
+    await _pumpInputBar(
+      tester,
+      onSubmit: (request) {
+        submitting = true;
+        return pending.future;
+      },
+    );
+    await tester.enterText(find.byKey(const Key('prompt-input')), 'mint');
+    await tester.tap(find.byKey(const Key('submit-generation-button')));
+    await tester.pump();
+    expect(submitting, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.completeError(const ApiException('delayed failure'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('history prefill preserves the video preset on submission', (
+    tester,
+  ) async {
+    final key = GlobalKey<BottomInputBarState>();
+    GenerationRequest? result;
+    await _pumpInputBar(
+      tester,
+      inputBarKey: key,
+      onSubmit: (request) async => result = request,
+    );
+    await key.currentState!.prefillFromRecord(
+      _webpRecord.copyWith(width: 1920, height: 1088),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('submit-generation-button')));
+    await tester.pump();
+    expect(result!.sizePreset, SizePreset.video169);
+  });
+
+  testWidgets(
+    'input reflects restored layering preferences without remounting',
+    (tester) async {
+      await _pumpInputBar(tester, settings: geminiSettings);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(BottomInputBar)),
+      );
+      await container
+          .read(settingsProvider.notifier)
+          .updateLastGenerationOptions(
+            sizePreset: SizePreset.auto,
+            customWidth: 0,
+            customHeight: 0,
+            quality: ImageQuality.auto,
+            outputFormat: ImageOutputFormat.svg,
+            layerMode: ImageLayerMode.svg,
+          );
+      await tester.pump();
+      expect(find.text('SVG 分层'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Gemini quick actions carry the guide, clear successful drafts and retain the layer count',
+    (tester) async {
+      final directory = Directory.systemTemp.createTempSync('mint-quick-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final bytes = image.encodePng(
+        image.Image(width: 12, height: 12, numChannels: 4),
+      );
+      String png(String name) =>
+          (File('${directory.path}/$name.png')..writeAsBytesSync(bytes)).path;
+      final paths = [png('first'), png('second')];
+      final markup = png('guide');
+      final key = GlobalKey<BottomInputBarState>();
+      final requests = <GenerationRequest>[];
+      await _pumpInputBar(
+        tester,
+        settings: geminiSettings,
+        inputBarKey: key,
+        onSubmit: (r) async => requests.add(r),
+      );
+      expect(find.text('栅格 4层'), findsOneWidget);
+      final record = _webpRecord.copyWith(
+        sourceImagePaths: paths,
+        markupPath: markup,
+        background: 'transparent',
+        layerMode: 'raster',
+        layerCount: 5,
+        outputFormat: 'png',
+      );
+      for (final action in ['cutout', 'decompose']) {
+        await tester.runAsync(
+          () => key.currentState!.prefillFromRecord(record),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('栅格 5层'), findsOneWidget);
+        expect(find.byKey(const Key('markup-editor-button')), findsOneWidget);
+        if (action == 'decompose') {
+          await tester.enterText(find.byKey(const Key('prompt-input')), '');
+        }
+        await tester.tap(find.byKey(Key('quick-$action-button')));
+        await tester.pumpAndSettle();
+        expect(find.byType(AttachmentPreviewStrip), findsNothing);
+        final request = requests.last;
+        expect(request.imagePaths, paths);
+        expect(request.markupPath, markup);
+        expect(request.quality, ImageQuality.medium);
+        expect(request.outputFormat, ImageOutputFormat.png);
+        expect(
+          request.background,
+          action == 'cutout'
+              ? ImageBackground.transparent
+              : ImageBackground.auto,
+        );
+        expect(request.sizePreset, SizePreset.auto);
+        expect(request.apiProfileId, gemini.id);
+        expect(request.complexity, isNull);
+      }
+      expect(
+        requests.first.prompt,
+        buildCutoutPrompt(userPrompt: record.prompt, hasMarkup: true),
+      );
+      expect(requests.first.layerMode, ImageLayerMode.none);
+      expect(requests.first.layerCount, isNull);
+      expect(requests.last.layerMode, ImageLayerMode.raster);
+      expect(requests.last.layerCount, 5);
+      expect(requests.last.prompt, '将画面拆分为独立透明图层');
+      await tester.runAsync(
+        () => key.currentState!.prefillForLayerEdit(paths.last, prompt: '换成红色'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('submit-generation-button')));
+      await tester.pumpAndSettle();
+      expect(requests.last.imagePaths, [paths.last]);
+      expect(requests.last.outputFormat, ImageOutputFormat.png);
+      expect(requests.last.layerMode, ImageLayerMode.none);
+      expect(requests.last.markupPath, isNull);
+      expect(requests.last.prompt, '换成红色');
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+    },
+  );
+
+  testWidgets(
+    'Gemini submits SVG references without OpenAI controls or parameters',
+    (tester) async {
+      final key = GlobalKey<BottomInputBarState>();
+      GenerationRequest? request;
+      await _pumpInputBar(
+        tester,
+        settings: geminiSettings,
+        inputBarKey: key,
+        onSubmit: (r) async => request = r,
+      );
+      await tester.tap(find.byKey(const Key('quality-settings-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('规划复杂度'), findsNothing);
+      await tester.tap(find.byKey(const Key('quality-settings-close')));
+      await tester.pumpAndSettle();
+      final path = File('test/fixtures/animation.gif').absolute.path;
+      await tester.runAsync(
+        () => key.currentState!.prefillFromRecord(
+          _webpRecord.copyWith(
+            sourceImagePaths: [path],
+            outputFormat: 'svg',
+            layerMode: 'svg',
+            svgOptions: const SvgOptions(model: 'openai'),
+            complexity: 'high',
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('SVG 分层'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('submit-generation-button')));
+      await tester.pump();
+      expect(request!.outputFormat, ImageOutputFormat.svg);
+      expect(request!.layerMode, ImageLayerMode.svg);
+      expect(request!.complexity, isNull);
+      expect(request!.svgOptions, isNull);
+      expect(request!.imagePaths, [path]);
+    },
+  );
+
+  testWidgets(
+    'an Images profile ignores stale Gemini layering and can still cut out',
+    (tester) async {
+      final key = GlobalKey<BottomInputBarState>();
+      GenerationRequest? request;
+      await _pumpInputBar(
+        tester,
+        settings: geminiSettings.copyWith(profiles: [_apiProfile]),
+        inputBarKey: key,
+        onSubmit: (r) async => request = r,
+      );
+      await tester.enterText(find.byKey(const Key('prompt-input')), 'a leaf');
+      await tester.tap(find.byKey(const Key('submit-generation-button')));
+      await tester.pump();
+      expect(request!.layerMode, ImageLayerMode.none);
+      expect(request!.layerCount, isNull);
+      expect(request!.background, ImageBackground.transparent);
+      final path = File('test/fixtures/animation.gif').absolute.path;
+      await tester.runAsync(() => key.currentState!.prefillForLayerEdit(path));
+      await tester.pump();
+      expect(find.byKey(const Key('quick-decompose-button')), findsNothing);
+      await tester.tap(find.byKey(const Key('quick-cutout-button')));
+      await tester.pump();
+      expect(request!.prompt, buildCutoutPrompt());
+      expect(request!.background, ImageBackground.transparent);
+    },
+  );
+
   testWidgets(
     'history markup is submitted and cleared when the first reference changes',
     (tester) async {

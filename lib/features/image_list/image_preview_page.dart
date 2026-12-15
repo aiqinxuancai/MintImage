@@ -5,15 +5,23 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/services.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 
+import '../../core/models/image_layer.dart';
 import '../../core/models/image_record.dart';
+import '../../core/providers/generation_provider.dart';
+import '../../core/providers/image_list_provider.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/providers/settings_provider.dart';
 import '../../shared/theme.dart';
+import '../../shared/widgets/checkerboard_background.dart';
 import '../../shared/widgets/record_svg_image.dart';
+import 'layer_inspector_panel.dart';
+
+enum PreviewBackdrop { black, checkerboard, white }
 
 class ImagePreviewPage extends ConsumerStatefulWidget {
   const ImagePreviewPage({
@@ -21,11 +29,17 @@ class ImagePreviewPage extends ConsumerStatefulWidget {
     required this.record,
     this.records = const [],
     this.initialIndex = 0,
+    this.onCutoutRecord,
+    this.onEditLayerPath,
+    this.onCutoutLayerPath,
   });
 
   final ImageRecord record;
   final List<ImageRecord> records;
   final int initialIndex;
+  final ValueChanged<ImageRecord>? onCutoutRecord;
+  final ValueChanged<String>? onEditLayerPath;
+  final ValueChanged<String>? onCutoutLayerPath;
 
   @override
   ConsumerState<ImagePreviewPage> createState() => _ImagePreviewPageState();
@@ -50,6 +64,73 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
   double _currentScale = 1.0;
   bool _infoCollapsed = false;
   final Map<String, Size> _svgSizes = {};
+  final _edits = <String, int>{};
+  final _inspectors = <String, LayerInspectorController>{};
+  final _backdrops = <String, PreviewBackdrop>{};
+  bool _panelOpen = false;
+
+  PreviewBackdrop get _backdrop =>
+      _backdrops[_currentRecord.id] ??
+      (_currentRecord.isTransparentBackground ||
+              _currentRecord.hasLayers ||
+              _currentRecord.isSvgLayered
+          ? PreviewBackdrop.checkerboard
+          : PreviewBackdrop.black);
+
+  LayerInspectorController? _inspectorFor(ImageRecord record) {
+    if (!record.hasLayers && !record.isSvgLayered) return null;
+    return _inspectors.putIfAbsent(
+      record.id,
+      () => LayerInspectorController(
+        record: record,
+        svgService: ref.read(svgLayerServiceProvider),
+        onLayersChanged: (layers) => _persistLayers(record.id, layers),
+      ),
+    );
+  }
+
+  Future<void> _persistLayers(String id, List<ImageLayer> layers) async {
+    if (!mounted || !_records.any((item) => item.id == id)) return;
+    final edit = (_edits[id] ?? 0) + 1;
+    _edits[id] = edit;
+    try {
+      await ref
+          .read(generationProvider.notifier)
+          .updateRecordLayers(id, layers);
+      if (!mounted || _edits[id] != edit) return;
+      final index = _records.indexWhere((item) => item.id == id);
+      final saved = ref
+          .read(imageListProvider)
+          .where((item) => item.id == id)
+          .firstOrNull;
+      if (index >= 0 && saved != null) {
+        setState(() {
+          _records[index] = saved;
+          if (index == _currentIndex) {
+            _fileSizeLabelFuture = _resolveFileSizeLabel();
+          }
+        });
+      }
+    } catch (error) {
+      if (mounted && _edits[id] == edit) {
+        final saved = ref
+            .read(imageListProvider)
+            .where((item) => item.id == id)
+            .firstOrNull;
+        if (saved != null) _inspectors[id]?.restoreLayers(saved.layers);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('保存图层设置失败：$error')));
+      }
+    }
+  }
+
+  void _disposeInspectors() {
+    for (final controller in _inspectors.values) {
+      controller.dispose();
+    }
+    _inspectors.clear();
+  }
 
   ImageRecord get _currentRecord => _records[_currentIndex];
   PhotoViewController get _photoViewController =>
@@ -83,6 +164,12 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
       _controllerSubscription?.cancel();
       _disposePhotoControllers();
       _records = _initialRecords();
+      final retained = _records.map((record) => record.id).toSet();
+      for (final id
+          in _inspectors.keys.where((id) => !retained.contains(id)).toList()) {
+        _inspectors.remove(id)?.dispose();
+        _edits.remove(id);
+      }
       _photoControllers = _createPhotoControllers(_records.length);
       _currentIndex = _initialIndexFor(_records);
       if (_pageController.hasClients) {
@@ -99,6 +186,7 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
   void dispose() {
     _controllerSubscription?.cancel();
     _pageController.dispose();
+    _disposeInspectors();
     _disposePhotoControllers();
     super.dispose();
   }
@@ -106,6 +194,8 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
   @override
   Widget build(BuildContext context) {
     final record = _currentRecord;
+    final inspector = _inspectorFor(record);
+    final wide = MediaQuery.sizeOf(context).width >= 840;
     final scaffold = Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -113,7 +203,86 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
         foregroundColor: Colors.white,
         systemOverlayStyle: SystemUiOverlayStyle.light,
         actions: [
-          if (record.resultImagePath != null || record.resultImageUrl != null)
+          IconButton(
+            key: const Key('preview-backdrop-button'),
+            tooltip: '切换预览背景',
+            icon: Icon(switch (_backdrop) {
+              PreviewBackdrop.black => Icons.dark_mode_outlined,
+              PreviewBackdrop.checkerboard => Icons.grid_on_rounded,
+              PreviewBackdrop.white => Icons.light_mode_outlined,
+            }),
+            onPressed: () => setState(() {
+              _backdrops[record.id] =
+                  PreviewBackdrop.values[(_backdrop.index + 1) %
+                      PreviewBackdrop.values.length];
+            }),
+          ),
+          if (widget.onCutoutRecord != null &&
+              !record.isSvg &&
+              !record.isSvgLayered &&
+              record.status == ImageRecordStatus.done &&
+              record.resultImagePath != null &&
+              File(record.resultImagePath!).existsSync())
+            IconButton(
+              tooltip: '一键抠图',
+              icon: const Icon(Icons.content_cut_rounded),
+              onPressed: () =>
+                  _returnHome(() => widget.onCutoutRecord!(record)),
+            ),
+          if (inspector != null) ...[
+            ListenableBuilder(
+              listenable: inspector,
+              builder: (context, _) {
+                final count = record.isSvgLayered
+                    ? inspector.nodes.length
+                    : record.layers.length;
+                return IconButton(
+                  tooltip: '图层',
+                  isSelected: wide && _panelOpen,
+                  onPressed: () => wide
+                      ? setState(() => _panelOpen = !_panelOpen)
+                      : _openSheet(inspector),
+                  icon: Badge.count(
+                    count: count,
+                    isLabelVisible: count > 0,
+                    backgroundColor: AppThemeTokens.primaryStrong,
+                    child: const Icon(Icons.layers_rounded),
+                  ),
+                );
+              },
+            ),
+            ListenableBuilder(
+              listenable: inspector,
+              builder: (context, _) => inspector.exporting
+                  ? const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : PopupMenuButton<LayerExportFormat>(
+                      tooltip: '导出图层',
+                      icon: const Icon(Icons.download_rounded),
+                      onSelected: (format) =>
+                          inspector.save(context, ref, format),
+                      itemBuilder: (context) => [
+                        for (final format in inspector.menuFormats)
+                          PopupMenuItem(
+                            value: format,
+                            child: Row(
+                              children: [
+                                Icon(format.icon),
+                                const SizedBox(width: 10),
+                                Text(format.title),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+          ] else if (record.resultImagePath != null ||
+              record.resultImageUrl != null)
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: IconButton(
@@ -124,60 +293,96 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
             ),
         ],
       ),
-      body: Stack(
+      body: Row(
         children: [
-          Positioned.fill(child: _buildViewer()),
-          Positioned(top: 16, right: 16, child: _ZoomBadge(label: _zoomLabel)),
-          if (_showsNavigationArrows && _hasPrevious)
-            Positioned(
-              left: 24,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: _PreviewNavigationButton(
-                  tooltip: '上一张',
-                  icon: Icons.chevron_left_rounded,
-                  onPressed: _showPrevious,
-                ),
-              ),
-            ),
-          if (_showsNavigationArrows && _hasNext)
-            Positioned(
-              right: 24,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: _PreviewNavigationButton(
-                  tooltip: '下一张',
-                  icon: Icons.chevron_right_rounded,
-                  onPressed: _showNext,
-                ),
-              ),
-            ),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 24,
-            child: Align(
-              alignment: Alignment.bottomLeft,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 240),
-                switchInCurve: Curves.easeOutBack,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, animation) => FadeTransition(
-                  opacity: animation,
-                  child: ScaleTransition(
-                    scale: animation,
-                    alignment: Alignment.bottomLeft,
-                    child: child,
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: RepaintBoundary(
+                    child: switch (_backdrop) {
+                      PreviewBackdrop.black => const ColoredBox(
+                        color: Colors.black,
+                      ),
+                      PreviewBackdrop.white => const ColoredBox(
+                        color: Colors.white,
+                      ),
+                      PreviewBackdrop.checkerboard =>
+                        const CheckerboardBackground(
+                          style: CheckerboardStyle.dark,
+                        ),
+                    },
                   ),
                 ),
-                child: _infoCollapsed
-                    ? _buildCollapsedInfoButton()
-                    : _buildExpandedInfoPanel(record),
-              ),
+                Positioned.fill(child: _buildViewer()),
+                Positioned(
+                  top: 16,
+                  right: 16,
+                  child: _ZoomBadge(label: _zoomLabel),
+                ),
+                if (_showsNavigationArrows && _hasPrevious)
+                  Positioned(
+                    left: 24,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: _PreviewNavigationButton(
+                        tooltip: '上一张',
+                        icon: Icons.chevron_left_rounded,
+                        onPressed: _showPrevious,
+                      ),
+                    ),
+                  ),
+                if (_showsNavigationArrows && _hasNext)
+                  Positioned(
+                    right: 24,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: _PreviewNavigationButton(
+                        tooltip: '下一张',
+                        icon: Icons.chevron_right_rounded,
+                        onPressed: _showNext,
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 24,
+                  child: Align(
+                    alignment: Alignment.bottomLeft,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 240),
+                      switchInCurve: Curves.easeOutBack,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) => FadeTransition(
+                        opacity: animation,
+                        child: ScaleTransition(
+                          scale: animation,
+                          alignment: Alignment.bottomLeft,
+                          child: child,
+                        ),
+                      ),
+                      child: _infoCollapsed
+                          ? _buildCollapsedInfoButton()
+                          : _buildExpandedInfoPanel(record),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
+          if (wide && _panelOpen && inspector != null)
+            SafeArea(
+              child: SizedBox(
+                width: 308,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 4, 8, 10),
+                  child: _panel(inspector),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -188,6 +393,58 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
 
     return Focus(autofocus: true, onKeyEvent: _handleKeyEvent, child: scaffold);
   }
+
+  void _returnHome(VoidCallback action) {
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) navigator.pop();
+    action();
+  }
+
+  Widget _panel(
+    LayerInspectorController controller, {
+    ScrollController? scroll,
+    BuildContext? sheet,
+  }) {
+    ValueChanged<String>? returnWith(ValueChanged<String>? callback) {
+      if (callback == null) return null;
+      return (path) {
+        if (sheet != null) Navigator.pop(sheet);
+        _returnHome(() => callback(path));
+      };
+    }
+
+    return LayerInspectorPanel(
+      key: ValueKey(controller.record.id),
+      controller: controller,
+      scrollController: scroll,
+      onEditLayerPath: returnWith(widget.onEditLayerPath),
+      onCutoutLayerPath: returnWith(widget.onCutoutLayerPath),
+    );
+  }
+
+  Future<void> _openSheet(LayerInspectorController inspector) =>
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        useSafeArea: true,
+        builder: (sheet) => DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: .68,
+          minChildSize: .38,
+          maxChildSize: .95,
+          builder: (context, scroll) => ScaffoldMessenger(
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              resizeToAvoidBottomInset: false,
+              body: SafeArea(
+                top: false,
+                child: _panel(inspector, scroll: scroll, sheet: sheet),
+              ),
+            ),
+          ),
+        ),
+      );
 
   List<ImageRecord> _initialRecords() {
     final inputRecords = widget.records.isEmpty
@@ -373,6 +630,14 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
                         ),
                         _FileSizePreviewChip(labelFuture: _fileSizeLabelFuture),
                         _PreviewChip(label: record.outputFormatLabel),
+                        if (record.isTransparentBackground)
+                          const _PreviewChip(label: '透明背景'),
+                        if (record.isRasterLayered)
+                          _PreviewChip(
+                            label: '栅格分层 · ${record.layers.length} 层',
+                          ),
+                        if (record.isSvgLayered)
+                          const _PreviewChip(label: 'SVG 分层'),
                         if (record.outputFormat == 'gif')
                           _PreviewChip(
                             label:
@@ -479,7 +744,7 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
       pageController: _pageController,
       onPageChanged: _handlePageChanged,
       scrollPhysics: const BouncingScrollPhysics(),
-      backgroundDecoration: const BoxDecoration(color: Colors.black),
+      backgroundDecoration: const BoxDecoration(color: Colors.transparent),
       loadingBuilder: (context, event) =>
           const Center(child: CircularProgressIndicator(color: Colors.white)),
       builder: _buildGalleryItem,
@@ -502,11 +767,18 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
   ) {
     final record = _records[index];
     final controller = _photoControllers[index];
-    if (record.isSvg) {
+    final inspector = _inspectorFor(record);
+    if (record.isSvg || inspector != null) {
       return PhotoViewGalleryPageOptions.customChild(
-        child: RecordSvgImage(record: record),
+        child: inspector == null
+            ? RecordSvgImage(record: record)
+            : ListenableBuilder(
+                listenable: inspector,
+                builder: (context, _) => _layeredImage(inspector),
+              ),
         childSize:
             _svgSizes[record.id] ??
+            inspector?.canvasSize ??
             Size(
               record.width > 0 ? record.width.toDouble() : 1024,
               record.height > 0 ? record.height.toDouble() : 1024,
@@ -543,6 +815,59 @@ class _ImagePreviewPageState extends ConsumerState<ImagePreviewPage> {
       errorBuilder: (context, error, stackTrace) => const Center(
         child: Icon(Icons.broken_image_rounded, color: Colors.white70),
       ),
+    );
+  }
+
+  Widget _layeredImage(LayerInspectorController inspector) {
+    final record = inspector.record;
+    if (record.isSvgLayered) {
+      if (inspector.showPreview) {
+        return Image.file(
+          File(record.previewImagePath!),
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => RecordSvgImage(record: record),
+        );
+      }
+      final source = inspector.svgSource;
+      if (source == null) return RecordSvgImage(record: record);
+      return SvgPicture(
+        SvgStringLoader(source),
+        fit: BoxFit.contain,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (_, _, _) =>
+            const Icon(Icons.broken_image_rounded, color: Colors.white70),
+      );
+    }
+
+    // Match the compositor's top-left pixel origin. Smaller layers keep their
+    // own dimensions and all layers share PhotoView's canvas transform.
+    final size = inspector.canvasSize;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final layer in inspector.orderedLayers)
+          if (inspector.isVisible(layer))
+            Positioned(
+              key: ValueKey('preview-layer-${layer.id}'),
+              left: 0,
+              top: 0,
+              width: layer.width?.toDouble() ?? size.width,
+              height: layer.height?.toDouble() ?? size.height,
+              child: Opacity(
+                opacity: layer.opacity.clamp(0.0, 1.0),
+                child: Image.file(
+                  File(layer.filePath),
+                  fit: BoxFit.contain,
+                  alignment: Alignment.topLeft,
+                  errorBuilder: (_, _, _) => const Icon(
+                    Icons.broken_image_rounded,
+                    color: Colors.white70,
+                  ),
+                ),
+              ),
+            ),
+      ],
     );
   }
 

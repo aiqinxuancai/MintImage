@@ -3,6 +3,97 @@ import 'package:mint_image/core/models/generation_request.dart';
 import 'package:mint_image/core/models/settings_model.dart';
 
 void main() {
+  test(
+    'Base URL rejects credentials, queries and fragments before URI construction',
+    () {
+      final profile = ApiProfile.fromJson({'id': 'g', 'apiMode': 'gemini'});
+      for (final url in [
+        '',
+        'file:///path',
+        'https:///path',
+        'https://user:pwd@host',
+        'https://@host',
+        'https://host/?key=x',
+        'https://host#part',
+        'http://bad host',
+      ]) {
+        expect(validateApiBaseUrl(url), isNotNull, reason: url);
+        expect(
+          () => profile.copyWith(baseUrl: url).geminiEndpoint(streaming: true),
+          throwsFormatException,
+          reason: url,
+        );
+      }
+      expect(validateApiBaseUrl('http://localhost:8900/relay/v1beta/'), isNull);
+      final uri = Uri.parse(
+        profile.copyWith(model: 'abc?foo#x').geminiEndpoint(streaming: true),
+      );
+      expect(uri.queryParameters, {'alt': 'sse'});
+      expect(uri.hasFragment, isFalse);
+      expect(uri.pathSegments.last, 'abc?foo#x:streamGenerateContent');
+    },
+  );
+
+  test('Gemini profile preserves relay versions and escapes model names', () {
+    final base = ApiProfile.fromJson({'id': 'g', 'apiMode': 'gemini'});
+    expect(
+      base.generationEndpoint,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent',
+    );
+    expect(base.toJson(), isNot(contains('geminiThinkingLevel')));
+    for (final suffix in ['', '/v1beta', '/v1']) {
+      final profile = base.copyWith(
+        baseUrl: 'https://example.com/gemini$suffix///',
+        model: 'models/custom name/x',
+        geminiThinkingLevel: GeminiThinkingLevel.medium,
+      );
+      final root =
+          'https://example.com/gemini${suffix.isEmpty ? "/v1beta" : suffix}/models/custom%20name%2Fx';
+      expect(profile.normalizedBaseUrl, 'https://example.com/gemini$suffix');
+      expect(profile.generationEndpoint, '$root:generateContent');
+      expect(profile.editEndpoint, profile.generationEndpoint);
+      expect(
+        profile.geminiEndpoint(streaming: true),
+        '$root:streamGenerateContent?alt=sse',
+      );
+      expect(
+        ApiProfile.fromJson(profile.toJson()).geminiThinkingLevel.apiValue,
+        'MEDIUM',
+      );
+    }
+  });
+
+  test('layer options survive settings and reject invalid counts', () {
+    final settings = SettingsModel.initial().copyWith(
+      lastBackground: ImageBackground.transparent,
+      lastLayerMode: ImageLayerMode.raster,
+      lastLayerCount: 5,
+    );
+    final decoded = SettingsModel.decode(settings.encode());
+    expect(decoded.lastBackground, ImageBackground.transparent);
+    expect(decoded.lastLayerMode, ImageLayerMode.raster);
+    expect(decoded.lastLayerCount, 5);
+    expect(
+      decoded.copyWith(lastLayerMode: ImageLayerMode.svg).lastLayerCount,
+      isNull,
+    );
+    for (final invalid in ['4', 7, -1]) {
+      expect(
+        SettingsModel.fromJson({
+          ...settings.toJson(),
+          'lastLayerCount': invalid,
+        }).lastLayerCount,
+        isNull,
+      );
+    }
+    final old = SettingsModel.fromJson({
+      'lastLayerMode': 'other',
+      'lastBackground': false,
+    });
+    expect(old.lastLayerMode, ImageLayerMode.none);
+    expect(old.lastBackground, ImageBackground.auto);
+  });
+
   test('settings retain GIF timing, SVG format and complexity', () {
     final settings = SettingsModel.initial().copyWith(
       lastOutputFormat: ImageOutputFormat.gif,

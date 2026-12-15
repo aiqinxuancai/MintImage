@@ -36,6 +36,8 @@ Future<Map<String, dynamic>> buildOpenRouterImageBody(
     'n': 1,
     'quality': request.quality.apiValue,
     'output_format': request.outputFormat.apiValue,
+    if (request.background != ImageBackground.auto)
+      'background': request.background.apiValue,
     'size': ?request.apiSize,
     // OpenRouter's abuse-detection ID; it hashes it before forwarding.
     'user': ?user,

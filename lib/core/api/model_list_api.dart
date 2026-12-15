@@ -22,6 +22,44 @@ class ModelListApi {
       throw const ApiException('API Key 为空，无法获取模型列表。');
     }
 
+    if (profile.apiMode == ImageGenerationApiMode.gemini) {
+      final endpoint = profile.geminiModelsUri;
+      final names = <String>{};
+      String? token;
+      for (var page = 0; page < 20; page++) {
+        if (cancelToken != null && cancelToken.isCancelled) {
+          throw cancelToken.cancelError!;
+        }
+        final response = await _getJson(
+          url: endpoint
+              .replace(
+                queryParameters: {'pageSize': '100', 'pageToken': ?token},
+              )
+              .toString(),
+          headers: {'x-goog-api-key': apiKey, 'Accept': 'application/json'},
+          timeoutSeconds: timeoutSeconds,
+          cancelToken: cancelToken,
+        );
+        for (final key in ['models', 'data']) {
+          _collectModels(
+            response[key],
+            names,
+            stripModelPrefix: true,
+            requiredMethod: 'generateContent',
+          );
+        }
+        token = response['nextPageToken'] as String?;
+        if (token == null || token.isEmpty) break;
+      }
+      if (names.isEmpty) throw const ApiException('模型列表为空。');
+      final models = names.toList()..sort();
+      final imageModel = RegExp('image|banana', caseSensitive: false);
+      return [
+        ...models.where(imageModel.hasMatch),
+        ...models.where((m) => !imageModel.hasMatch(m)),
+      ];
+    }
+
     final response = await _getJson(
       // OpenRouter's /models lists text models; image models live apart.
       url: _appendVersionPath(
@@ -134,6 +172,7 @@ class ModelListApi {
       return normalized;
     } on DioException catch (error) {
       stopwatch.stop();
+      if (CancelToken.isCancel(error)) rethrow;
       final message = OpenAiClient.extractErrorMessage(error);
       unawaited(
         requestLogService?.logError(
@@ -144,6 +183,8 @@ class ModelListApi {
         ),
       );
       throw ApiException(message);
+    } finally {
+      dio.close(force: true);
     }
   }
 

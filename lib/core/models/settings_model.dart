@@ -14,6 +14,12 @@ enum ImageGenerationApiMode {
     'Responses API (/v1/responses)',
     'Responses API',
     'gpt-5.5',
+  ),
+  gemini(
+    'gemini',
+    'Gemini API (/v1beta/models/...:generateContent)',
+    'Gemini API',
+    'gemini-nano-banana-3',
   );
 
   const ImageGenerationApiMode(
@@ -28,11 +34,17 @@ enum ImageGenerationApiMode {
   final String shortLabel;
   final String defaultModel;
 
+  String get defaultBaseUrl => this == gemini
+      ? 'https://generativelanguage.googleapis.com'
+      : 'https://api.openai.com';
+
   String get generationPath {
     return switch (this) {
       ImageGenerationApiMode.images ||
       ImageGenerationApiMode.imagesAsync => '/v1/images/generations',
       ImageGenerationApiMode.responses => '/v1/responses',
+      ImageGenerationApiMode.gemini =>
+        '/v1beta/models/$defaultModel:generateContent',
     };
   }
 
@@ -43,6 +55,18 @@ enum ImageGenerationApiMode {
       orElse: () => ImageGenerationApiMode.images,
     );
   }
+}
+
+enum GeminiThinkingLevel {
+  defaultValue,
+  minimal,
+  medium,
+  high;
+
+  String get value => this == defaultValue ? 'default' : name;
+  String? get apiValue => this == defaultValue ? null : name.toUpperCase();
+  static GeminiThinkingLevel parse(Object? value) =>
+      values.firstWhere((v) => v.value == value, orElse: () => defaultValue);
 }
 
 enum ResponsesReasoningEffort {
@@ -61,6 +85,23 @@ enum ResponsesReasoningEffort {
       values.firstWhere((e) => e.value == value, orElse: () => defaultValue);
 }
 
+String? validateApiBaseUrl(String raw) {
+  final value = raw.trim();
+  if (value.isEmpty) return '请输入 Base URL';
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      !const ['http', 'https'].contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      RegExp(r'^https?://[^/?#]*@', caseSensitive: false).hasMatch(value) ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      RegExp(r'[\s\\]').hasMatch(value)) {
+    return 'Base URL 必须是 http(s) 地址，不能包含凭据、查询参数或片段。';
+  }
+  return null;
+}
+
 class ApiProfile {
   const ApiProfile({
     required this.id,
@@ -72,6 +113,7 @@ class ApiProfile {
     this.useStreaming = false,
     this.includeSizeInPrompt = false,
     this.reasoningEffort = ResponsesReasoningEffort.defaultValue,
+    this.geminiThinkingLevel = GeminiThinkingLevel.defaultValue,
     this.safetyIdentifier = '',
   });
 
@@ -79,14 +121,12 @@ class ApiProfile {
     final apiMode = ImageGenerationApiMode.fromStorageValue(
       const String.fromEnvironment('API_MODE', defaultValue: 'images'),
     );
+    const configuredBase = String.fromEnvironment('BASE_URL');
     const configuredModel = String.fromEnvironment('MODEL');
     return ApiProfile(
       id: _uuid.v4(),
       name: '默认',
-      baseUrl: const String.fromEnvironment(
-        'BASE_URL',
-        defaultValue: 'https://api.openai.com',
-      ),
+      baseUrl: configuredBase.isEmpty ? apiMode.defaultBaseUrl : configuredBase,
       apiKey: const String.fromEnvironment('API_KEY'),
       model: configuredModel.isEmpty ? apiMode.defaultModel : configuredModel,
       apiMode: apiMode,
@@ -95,7 +135,7 @@ class ApiProfile {
 
   factory ApiProfile.fromJson(Map<String, dynamic> json) {
     var apiMode = ImageGenerationApiMode.fromStorageValue(json['apiMode']);
-    var baseUrl = json['baseUrl'] as String? ?? 'https://api.openai.com';
+    var baseUrl = json['baseUrl'] as String? ?? apiMode.defaultBaseUrl;
     if (apiMode == ImageGenerationApiMode.images) {
       final legacyUrl = _legacyRightApiBaseUrl(baseUrl);
       if (legacyUrl != null) {
@@ -115,6 +155,9 @@ class ApiProfile {
       includeSizeInPrompt: json['includeSizeInPrompt'] == true,
       useStreaming: json['useStreaming'] as bool? ?? false,
       reasoningEffort: ResponsesReasoningEffort.parse(json['reasoningEffort']),
+      geminiThinkingLevel: GeminiThinkingLevel.parse(
+        json['geminiThinkingLevel'],
+      ),
       safetyIdentifier: json['safetyIdentifier'] as String? ?? '',
     );
   }
@@ -128,6 +171,7 @@ class ApiProfile {
   final bool useStreaming;
   final bool includeSizeInPrompt;
   final ResponsesReasoningEffort reasoningEffort;
+  final GeminiThinkingLevel geminiThinkingLevel;
   final String safetyIdentifier;
 
   String? get resolvedSafetyIdentifier {
@@ -138,13 +182,17 @@ class ApiProfile {
   /// OpenRouter's unified Image API: one JSON endpoint for generation and
   /// edits, with no async tasks or multipart uploads.
   bool get isOpenRouterImages {
-    if (apiMode == ImageGenerationApiMode.responses) return false;
+    if (apiMode == ImageGenerationApiMode.responses ||
+        apiMode == ImageGenerationApiMode.gemini) {
+      return false;
+    }
     final uri = Uri.tryParse(baseUrl.trim());
     return uri?.host.toLowerCase() == 'openrouter.ai';
   }
 
   String get normalizedBaseUrl {
     final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (apiMode == ImageGenerationApiMode.gemini) return normalized;
     final uri = Uri.tryParse(normalized);
     if (isOpenRouterImages &&
         const ['', '/api', '/api/v1', '/api/v1/images'].contains(uri!.path)) {
@@ -181,14 +229,48 @@ class ApiProfile {
     return normalized;
   }
 
+  String get geminiModelsPath =>
+      RegExp(r'/v1(beta)?$').hasMatch(normalizedBaseUrl)
+      ? '/models'
+      : '/v1beta/models';
+
+  String _geminiAction(bool streaming) {
+    final encoded = Uri.encodeComponent(
+      model.trim().replaceFirst(RegExp(r'^models/'), ''),
+    );
+    return '$encoded:${streaming ? "streamGenerateContent" : "generateContent"}';
+  }
+
+  Uri get geminiModelsUri {
+    final error = validateApiBaseUrl(normalizedBaseUrl);
+    if (error != null) throw FormatException(error);
+    final base = Uri.parse(normalizedBaseUrl);
+    return base.replace(path: '${base.path}$geminiModelsPath');
+  }
+
+  String geminiEndpoint({required bool streaming}) {
+    final models = geminiModelsUri;
+    return models
+        .replace(
+          path: '${models.path}/${_geminiAction(streaming)}',
+          queryParameters: streaming ? {'alt': 'sse'} : null,
+        )
+        .toString();
+  }
+
   String get generationPath {
+    if (apiMode == ImageGenerationApiMode.gemini) {
+      return '$geminiModelsPath/${_geminiAction(false)}';
+    }
     if (isOpenRouterImages && Uri.tryParse(normalizedBaseUrl)?.path == '/api') {
       return '/v1/images';
     }
     return apiMode.generationPath;
   }
 
-  String get generationEndpoint => '$normalizedBaseUrl$generationPath';
+  String get generationEndpoint => apiMode == ImageGenerationApiMode.gemini
+      ? geminiEndpoint(streaming: false)
+      : '$normalizedBaseUrl$generationPath';
 
   String get editEndpoint {
     if (isOpenRouterImages) return generationEndpoint;
@@ -196,6 +278,7 @@ class ApiProfile {
       ImageGenerationApiMode.images || ImageGenerationApiMode.imagesAsync =>
         '$normalizedBaseUrl/v1/images/edits',
       ImageGenerationApiMode.responses => '$normalizedBaseUrl/v1/responses',
+      ImageGenerationApiMode.gemini => generationEndpoint,
     };
   }
 
@@ -209,6 +292,7 @@ class ApiProfile {
     bool? useStreaming,
     bool? includeSizeInPrompt,
     ResponsesReasoningEffort? reasoningEffort,
+    GeminiThinkingLevel? geminiThinkingLevel,
     String? safetyIdentifier,
   }) {
     return ApiProfile(
@@ -221,6 +305,7 @@ class ApiProfile {
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
       includeSizeInPrompt: includeSizeInPrompt ?? this.includeSizeInPrompt,
       useStreaming: useStreaming ?? this.useStreaming,
+      geminiThinkingLevel: geminiThinkingLevel ?? this.geminiThinkingLevel,
       safetyIdentifier: safetyIdentifier ?? this.safetyIdentifier,
     );
   }
@@ -237,6 +322,8 @@ class ApiProfile {
         'reasoningEffort': reasoningEffort.value,
       if (includeSizeInPrompt) 'includeSizeInPrompt': true,
       'useStreaming': useStreaming,
+      if (geminiThinkingLevel != GeminiThinkingLevel.defaultValue)
+        'geminiThinkingLevel': geminiThinkingLevel.value,
       'safetyIdentifier': safetyIdentifier,
     };
   }
@@ -420,6 +507,9 @@ class SettingsModel {
     this.lastCustomHeight = 0,
     this.lastQuality = ImageQuality.auto,
     this.lastOutputFormat = ImageOutputFormat.png,
+    this.lastBackground = ImageBackground.auto,
+    this.lastLayerMode = ImageLayerMode.none,
+    this.lastLayerCount,
     this.lastFrameCount = 9,
     this.lastFrameDurationMs = 200,
     this.lastComplexity,
@@ -482,6 +572,7 @@ class SettingsModel {
         : promptOptimizationProfiles.isEmpty
         ? null
         : promptOptimizationProfiles.first.id;
+    final layerMode = ImageLayerMode.fromStorageValue(json['lastLayerMode']);
     final lastSizePreset = _normalizeSizePreset(json['lastSizePreset']);
 
     return SettingsModel(
@@ -506,6 +597,9 @@ class SettingsModel {
       lastQuality: _normalizeImageQuality(json['lastQuality']),
       lastSvgOptions: SvgOptions.fromJson(json['lastSvgOptions']),
       lastOutputFormat: _normalizeImageOutputFormat(json['lastOutputFormat']),
+      lastBackground: ImageBackground.fromApiValue(json['lastBackground']),
+      lastLayerMode: layerMode,
+      lastLayerCount: _normalizeLayerCount(layerMode, json['lastLayerCount']),
       lastFrameCount: (json['lastFrameCount'] as int? ?? 9).clamp(2, 64),
       lastFrameDurationMs: (json['lastFrameDurationMs'] as int? ?? 200).clamp(
         20,
@@ -532,6 +626,14 @@ class SettingsModel {
   final int lastCustomHeight;
   final ImageQuality lastQuality;
   final ImageOutputFormat lastOutputFormat;
+  final ImageBackground lastBackground;
+  final ImageLayerMode lastLayerMode;
+  final int? lastLayerCount;
+  static int? _normalizeLayerCount(ImageLayerMode mode, Object? count) =>
+      mode == ImageLayerMode.raster && count is int && count >= 3 && count <= 6
+      ? count
+      : null;
+
   final int lastFrameCount;
   final int lastFrameDurationMs;
   final ImageComplexity? lastComplexity;
@@ -597,6 +699,10 @@ class SettingsModel {
     int? lastCustomHeight,
     ImageQuality? lastQuality,
     ImageOutputFormat? lastOutputFormat,
+    ImageBackground? lastBackground,
+    ImageLayerMode? lastLayerMode,
+    int? lastLayerCount,
+    bool clearLastLayerCount = false,
     int? lastFrameCount,
     int? lastFrameDurationMs,
     ImageComplexity? lastComplexity,
@@ -629,6 +735,14 @@ class SettingsModel {
           ? null
           : lastSvgOptions ?? this.lastSvgOptions,
       lastOutputFormat: lastOutputFormat ?? this.lastOutputFormat,
+      lastBackground: lastBackground ?? this.lastBackground,
+      lastLayerMode: lastLayerMode ?? this.lastLayerMode,
+      lastLayerCount: clearLastLayerCount
+          ? null
+          : _normalizeLayerCount(
+              lastLayerMode ?? this.lastLayerMode,
+              lastLayerCount ?? this.lastLayerCount,
+            ),
       lastFrameCount: lastFrameCount ?? this.lastFrameCount,
       lastFrameDurationMs: lastFrameDurationMs ?? this.lastFrameDurationMs,
       lastComplexity: clearLastComplexity
@@ -656,6 +770,9 @@ class SettingsModel {
       'lastCustomHeight': lastCustomHeight,
       'lastQuality': lastQuality.apiValue,
       'lastOutputFormat': lastOutputFormat.apiValue,
+      'lastBackground': lastBackground.apiValue,
+      'lastLayerMode': lastLayerMode.storageValue,
+      'lastLayerCount': _normalizeLayerCount(lastLayerMode, lastLayerCount),
       'lastFrameCount': lastFrameCount,
       'lastFrameDurationMs': lastFrameDurationMs,
       'lastComplexity': lastComplexity?.apiValue,

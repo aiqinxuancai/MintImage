@@ -11,13 +11,17 @@ import '../database/image_record_dao.dart';
 import '../models/image_record.dart';
 import '../models/settings_model.dart';
 import '../services/attachment_picker_service.dart';
-import '../services/backup_service.dart';
 import '../services/background_generation_service.dart';
+import '../services/backup_service.dart';
 import '../services/image_save_service.dart';
 import '../services/image_storage_service.dart';
+import '../services/layer_compositor_service.dart';
+import '../services/layer_export_service.dart';
 import '../services/notification_service.dart';
+import '../services/psd_export_service.dart';
 import '../services/request_log_service.dart';
 import '../services/storage_cleanup_service.dart';
+import '../services/svg_layer_service.dart';
 import '../services/webdav_backup_service.dart';
 
 final sharedPreferencesProvider = Provider<SharedPreferences>(
@@ -62,8 +66,24 @@ final modelListApiProvider = Provider<ModelListApi>(
       ModelListApi(requestLogService: ref.watch(requestLogServiceProvider)),
 );
 
+final layerCompositorServiceProvider = Provider(
+  (ref) => const LayerCompositorService(),
+);
+final svgLayerServiceProvider = Provider((ref) => const SvgLayerService());
+final psdExportServiceProvider = Provider((ref) => const PsdExportService());
+final layerExportServiceProvider = Provider(
+  (ref) => LayerExportService(
+    compositor: ref.watch(layerCompositorServiceProvider),
+    psd: ref.watch(psdExportServiceProvider),
+    svg: ref.watch(svgLayerServiceProvider),
+    renderSvg: ref.watch(imageSaveServiceProvider).renderSvgPng,
+  ),
+);
+
 final imageStorageServiceProvider = Provider<ImageStorageService>(
-  (ref) => const ImageStorageService(),
+  (ref) => ImageStorageService(
+    compositor: ref.watch(layerCompositorServiceProvider),
+  ),
 );
 
 final imageSaveServiceProvider = Provider<ImageSaveService>(
