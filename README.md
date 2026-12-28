@@ -142,7 +142,7 @@
 
 ## ⌨️ 命令行、MCP 与 Agent 调用
 
-命令行功能随完整桌面包一起提供，不单独发布 CLI 包。解压 `MintImage-windows-x64.zip` 或 `MintImage-macos-arm64.zip` 后，图形界面正常启动；Agent 可调用包内的 `cli/bin/mint-image.exe`（Windows）或 `cli/bin/mint-image`（macOS）进行生图，无需安装 Flutter，也不会创建 UI。同一程序还可以作为 [MCP 服务](#-mcp-服务) 接入 Agent。完整参数、图生图和错误协议见 [命令行与 MCP 文档](docs/CLI.md)。
+命令行功能随完整桌面包一起提供，不单独发布 CLI 包。解压 `MintImage-windows-x64.zip` 或 `MintImage-macos-arm64.zip` 后，图形界面正常启动；Agent 可调用包内的 `cli/bin/mint-image.exe`（Windows）或 `cli/bin/mint-image`（macOS）进行生图，无需安装 Flutter，也不会创建 UI。同一程序还可以作为 [MCP 服务](#-mcp-服务) 接入 Agent。包内的 `skills/mint-image-cli/` 是配套的 Agent skill，其中已标注 CLI 相对于 skill 目录的路径（`../../cli/bin/`），请保持 `skills/` 与 `cli/` 同级。完整参数、图生图和错误协议见 [命令行与 MCP 文档](docs/CLI.md)。
 
 <details open>
 <summary><b>Windows PowerShell 示例</b></summary>
@@ -172,7 +172,7 @@ echo $?
 
 </details>
 
-- **配置**：CLI 默认读取当前用户在 MintImage 中保存并选中的生图配置，无需重复填写密钥、地址或模型；也会继承 API 协议、流式开关和请求超时。`--profile` 可按名称或 ID 选择，`profiles` 以 JSON 列出配置但不输出密钥。命令行参数、`MINT_IMAGE_*` 环境变量可以覆盖已保存配置，`--no-app-config` 可关闭自动读取。
+- **配置**：CLI 默认读取当前用户在 MintImage 中保存并选中的生图配置，无需重复填写密钥、地址或模型；也会继承 API 协议、流式开关和请求超时。`--profile` 可按名称或 ID 选择，`profiles` 以 JSON 列出配置但不输出密钥；`profiles add --name 名称 --api-key-stdin` 可直接添加配置（需先退出桌面端，见 [添加配置](docs/CLI.md#添加配置)）。命令行参数、`MINT_IMAGE_*` 环境变量可以覆盖已保存配置，`--no-app-config` 可关闭自动读取。
 - **输出**：`stdout` 返回一份 JSON，包含每个任务的状态和图片绝对路径；错误同时写入 `stderr`，保留 HTTP 状态码和接口原因。
 - **退出码**：`0` 表示全部成功，`1` 表示运行失败或部分失败，`2` 表示参数、配置或输入错误。支持多个进程同时调用，自动生成的文件名不会互相覆盖。
 

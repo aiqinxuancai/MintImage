@@ -123,6 +123,7 @@ String cliProfilesUsage(ArgParser parser) =>
 
 用法:
   mint-image profiles [选项]
+  mint-image profiles add --name "配置名称" [选项]    # 添加配置，详见 profiles add --help
 
 ${parser.usage}
 ''';
@@ -135,6 +136,7 @@ String cliUsage(ArgParser parser) =>
   mint-image generate --profile "配置名称" --prompt "提示词"
   mint-image generate --model "其他模型" --prompt "提示词"
   mint-image profiles
+  mint-image profiles add --name "配置名称" --api-key-stdin
   mint-image mcp
   mint-image generate --prompt-file - --count 4 --parallel 2
   mint-image generate --prompt "修改说明" --image reference.png
@@ -191,7 +193,7 @@ class CliOptions {
     if (key.isEmpty) {
       throw const CliException(
         'invalid_arguments',
-        '缺少 API Key，请先在 MintImage 中保存生图配置，或设置 MINT_IMAGE_API_KEY / --api-key。',
+        '缺少 API Key，请先在 MintImage 中保存生图配置或运行 mint-image profiles add，也可以设置 MINT_IMAGE_API_KEY / --api-key。',
       );
     }
     if (key.contains(RegExp(r'[\r\n]'))) {

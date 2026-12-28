@@ -875,6 +875,180 @@ void main() {
   });
 
   test(
+    'profiles add keeps other settings and can be used by generate',
+    () async {
+      final settings = await writeSettings([savedProfile('first', '默认配置')]);
+      final before = jsonDecode(await settings.readAsString()) as Map;
+      final env = {'MINT_IMAGE_SETTINGS_FILE': settings.path};
+      final added = await run(
+        [
+          'profiles',
+          'add',
+          '--name',
+          ' 中转 ',
+          '--base-url',
+          environment['MINT_IMAGE_BASE_URL']!,
+          '--model',
+          'relay-model',
+          '--api-key-stdin',
+        ],
+        env: env,
+        input: '\uFEFFadded-secret\r\n',
+      );
+      expect(added.code, 0, reason: added.output);
+      expect(added.error, isEmpty);
+      expect(added.output, isNot(contains('added-secret')));
+      expect(added.json['active_profile_id'], 'first');
+      expect(added.json['profile'], {
+        'id': isNotEmpty,
+        'name': '中转',
+        'base_url': environment['MINT_IMAGE_BASE_URL'],
+        'model': 'relay-model',
+        'api_mode': 'images',
+        'stream': false,
+        'is_active': false,
+        'has_api_key': true,
+      });
+      expect(paths, isEmpty);
+
+      const key = 'flutter.${SettingsModel.storageKey}';
+      final after = jsonDecode(await settings.readAsString()) as Map;
+      final oldModel = jsonDecode(before[key] as String) as Map;
+      final newModel = jsonDecode(after[key] as String) as Map;
+      expect((newModel['profiles'] as List).first, oldModel['profiles'][0]);
+      expect(newModel..remove('profiles'), oldModel..remove('profiles'));
+
+      final generated = await run([
+        'generate',
+        '--profile',
+        '中转',
+        '--prompt',
+        'cat',
+      ], env: env);
+      expect(generated.code, 0, reason: generated.output);
+      expect(authorization, ['Bearer added-secret']);
+    },
+  );
+
+  test('profiles add saves protocol options and can activate', () async {
+    final settings = await writeSettings([savedProfile('first', '默认配置')]);
+    final env = {
+      'MINT_IMAGE_SETTINGS_FILE': settings.path,
+      'MINT_IMAGE_API_KEY': 'environment-secret',
+    };
+    final gemini = await run([
+      ...['profiles', 'add', '-n', 'Banana', '--api-mode', 'gemini'],
+      ...['--thinking-level', 'high', '--stream', '--activate'],
+    ], env: env);
+    expect(gemini.code, 0, reason: gemini.output);
+    final profile = gemini.json['profile'] as Map;
+    expect(gemini.json['active_profile_id'], profile['id']);
+    expect(profile['is_active'], isTrue);
+    expect(profile['stream'], isTrue);
+    expect(profile['model'], 'gemini-nano-banana-3');
+    expect(profile['base_url'], 'https://generativelanguage.googleapis.com');
+    expect(profile['gemini_thinking_level'], 'high');
+
+    final responses = await run([
+      ...['profiles', 'add', '-n', 'Responses', '--api-mode', 'responses'],
+      ...['--reasoning-effort', 'low', '--size-in-prompt'],
+      ...['--safety-identifier', 'anonymous'],
+    ], env: env);
+    expect(responses.code, 0, reason: responses.output);
+    final preferences = jsonDecode(await settings.readAsString()) as Map;
+    final model =
+        jsonDecode(preferences['flutter.${SettingsModel.storageKey}'] as String)
+            as Map;
+    final saved = ApiProfile.fromJson(
+      Map<String, dynamic>.from((model['profiles'] as List).last as Map),
+    );
+    expect(saved.apiKey, 'environment-secret');
+    expect(saved.reasoningEffort, ResponsesReasoningEffort.low);
+    expect(saved.includeSizeInPrompt, isTrue);
+    expect(saved.safetyIdentifier, 'anonymous');
+    expect(paths, isEmpty);
+  });
+
+  test(
+    'concurrent profiles add calls do not lose updates',
+    () async {
+      final settings = await writeSettings([savedProfile('first', '默认配置')]);
+      final env = {
+        'MINT_IMAGE_SETTINGS_FILE': settings.path,
+        'MINT_IMAGE_API_KEY': 'environment-secret',
+      };
+      final results = await Future.wait([
+        for (var i = 0; i < 6; i++)
+          run(['profiles', 'add', '-n', '$i'], env: env),
+      ]);
+      expect(results.map((result) => result.code), everyElement(0));
+      final listed = await run(['profiles'], env: env);
+      expect(listed.json['profiles'], hasLength(7));
+    },
+    skip:
+        !Platform.isWindows &&
+            Platform.environment['MINT_IMAGE_CLI_BINARY'] == null
+        ? 'POSIX file locks only apply between processes.'
+        : false,
+  );
+
+  test('invalid profiles add calls leave the settings untouched', () async {
+    final settings = await writeSettings([savedProfile('first', '默认配置')]);
+    final before = await settings.readAsString();
+    const key = ['--api-key', 'argument-secret'];
+    for (final args in [
+      [...key],
+      ['--name', ' ', ...key],
+      ['--name', '默认配置', ...key],
+      ['--name', 'new'],
+      ['--name', 'new', '--api-key-stdin'],
+      ['--name', 'new', '--api-key-stdin', ...key],
+      ['--name', 'new', '--base-url', 'ftp://example.com', ...key],
+      ['--name', 'new', '--model', '', ...key],
+      ['--name', 'new', '--api-mode', 'unknown', ...key],
+      ['--name', 'new', '--thinking-level', 'high', ...key],
+      ['--name', 'new', '--reasoning-effort', 'low', ...key],
+      ['--name', 'new', '--api-mode', 'images_async', '--stream', ...key],
+      ['--name', 'new', 'extra', ...key],
+    ]) {
+      final result = await run(
+        ['profiles', 'add', ...args],
+        env: {'MINT_IMAGE_SETTINGS_FILE': settings.path},
+      );
+      expect(result.code, 2, reason: '$args ${result.output}');
+      expect(result.output + result.error, isNot(contains('argument-secret')));
+      expect(await settings.readAsString(), before);
+    }
+    final help = await run(['profiles', 'add', '--help'], env: {});
+    expect(help.code, 0);
+    expect(help.output, contains('--api-key-stdin'));
+    expect(paths, isEmpty);
+  });
+
+  test('profiles add updates native macOS preferences', () async {
+    final home = p.join(directory.path, 'home');
+    final settings = await writeSettings(
+      [savedProfile('native', '桌面配置')],
+      path: p.join(home, 'Library', 'Preferences', 'com.aiqin.mintImage.plist'),
+    );
+    final converted = await Process.run('/usr/bin/plutil', [
+      '-convert',
+      'binary1',
+      '--',
+      settings.path,
+    ]);
+    expect(converted.exitCode, 0);
+    final env = {'HOME': home, 'MINT_IMAGE_API_KEY': 'environment-secret'};
+    final added = await run(['profiles', 'add', '-n', 'A & <B>'], env: env);
+    expect(added.code, 0, reason: added.output);
+    final listed = await run(['profiles'], env: env);
+    expect((listed.json['profiles'] as List).map((item) => item['name']), [
+      '桌面配置',
+      'A & <B>',
+    ]);
+  }, skip: !Platform.isMacOS);
+
+  test(
     'generation uses the current saved profile without connection flags',
     () async {
       final settings = await writeSettings([

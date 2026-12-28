@@ -8,11 +8,14 @@
 
 ## 1. 准备配置
 
-先在 MintImage 桌面端保存生图配置（Base URL、API Key、模型）。CLI 默认读取桌面端**当前选中**的配置，不需要重复填写密钥；桌面端无需正在运行，CLI 也不会修改任何已保存设置。
+先在 MintImage 桌面端保存生图配置（Base URL、API Key、模型），或用 `profiles add` 添加。CLI 默认读取桌面端**当前选中**的配置，不需要重复填写密钥；桌面端无需正在运行，生图时也不会修改任何已保存设置。
 
 ```bash
 ./mint-image profiles        # 列出已保存的配置（不输出密钥）
+./mint-image profiles add --name '我的中转' --base-url https://example.com --model gpt-image-2 --api-key-stdin < key.txt
 ```
+
+PowerShell 使用 `Get-Content key.txt | .\mint-image.exe profiles add ... --api-key-stdin`。添加配置前需要退出桌面端；加上 `--activate` 可设为当前配置，其他参数见 `profiles add --help`。
 
 ## 2. 常用示例
 

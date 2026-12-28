@@ -16,9 +16,11 @@ import '../core/services/psd_export_service.dart';
 import 'cli_error.dart';
 import 'cli_image_writer.dart';
 import 'cli_options.dart';
+import 'cli_profile_options.dart';
 import 'cli_settings_store.dart';
 
-/// Runs without Flutter initialization or modifying application settings/history.
+/// Runs without Flutter initialization or modifying application history. Only
+/// `profiles add` changes the saved settings.
 Future<int> runMintImageCli(
   List<String> arguments, {
   Map<String, String>? environment,
@@ -39,10 +41,18 @@ Future<int> runMintImageCli(
   ];
   CliImageWriter? writer;
   try {
-    final listProfiles = arguments.isNotEmpty && arguments.first == 'profiles';
-    final parser = listProfiles ? createProfileListParser() : createCliParser();
-    final raw =
-        arguments.isNotEmpty && (arguments.first == 'generate' || listProfiles)
+    final command = arguments.firstOrNull;
+    final addProfile =
+        command == 'profiles' && arguments.elementAtOrNull(1) == 'add';
+    final listProfiles = command == 'profiles' && !addProfile;
+    final parser = addProfile
+        ? createProfileAddParser()
+        : listProfiles
+        ? createProfileListParser()
+        : createCliParser();
+    final raw = addProfile
+        ? arguments.sublist(2)
+        : command == 'generate' || listProfiles
         ? arguments.sublist(1)
         : arguments;
     final ArgResults args;
@@ -58,7 +68,24 @@ Future<int> runMintImageCli(
       );
     }
     if (arguments.isEmpty || args['help'] as bool) {
-      out.write(listProfiles ? cliProfilesUsage(parser) : cliUsage(parser));
+      out.write(
+        addProfile
+            ? cliProfileAddUsage(parser)
+            : listProfiles
+            ? cliProfilesUsage(parser)
+            : cliUsage(parser),
+      );
+      return 0;
+    }
+    if (addProfile) {
+      final profile = await profileFromArguments(args, env, input ?? stdin);
+      secrets.add(profile.apiKey);
+      final saved = await CliSettingsStore(environment: env).addProfile(
+        profile,
+        activate: args['activate'] as bool,
+        settingsFile: args['settings-file'] as String?,
+      );
+      out.writeln(jsonEncode(saved.addedJson(profile.id)));
       return 0;
     }
     final useAppConfig = listProfiles || args['app-config'] as bool;
@@ -96,7 +123,7 @@ Future<int> runMintImageCli(
     if (selector != null && settings == null) {
       throw const CliException(
         'config_error',
-        '未找到 MintImage 配置，请先在桌面端保存生图配置，或使用 --settings-file 指定配置文件。',
+        '未找到 MintImage 配置，请先在桌面端保存生图配置或运行 mint-image profiles add，也可以使用 --settings-file 指定配置文件。',
       );
     }
     final savedProfile = settings?.selectProfile(selector);

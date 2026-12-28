@@ -1,12 +1,12 @@
 ---
 name: mint-image-cli
 description: >-
-  使用 MintImage CLI（mint-image / mint-image.exe）通过命令行生成、编辑或抠图，支持文生图、图生图、AI 原生透明背景与一键主体抠图（--cutout）、透明 PNG 标注引导、批量并行、GIF 动画与 SVG 矢量图、Gemini Nano Banana 系列原生生图（--api-mode gemini）以及 Banana 3 栅格/SVG 双模式分层与 PSD 导出，以及列出并选择 MintImage 桌面端已保存的 API 配置。当用户需要通过命令行或 MintImage CLI 调用 AI 生图/改图/抠图/分层、临时切换模型或配置、批量出图、或解析其 JSON 输出与错误码时使用此 skill。
+  使用 MintImage CLI（mint-image / mint-image.exe）通过命令行生成、编辑或抠图，支持文生图、图生图、AI 原生透明背景与一键主体抠图（--cutout）、透明 PNG 标注引导、批量并行、GIF 动画与 SVG 矢量图、Gemini Nano Banana 系列原生生图（--api-mode gemini）以及 Banana 3 栅格/SVG 双模式分层与 PSD 导出，以及列出、选择和添加 MintImage 已保存的 API 配置。当用户需要通过命令行或 MintImage CLI 调用 AI 生图/改图/抠图/分层、添加生图配置、临时切换模型或配置、批量出图、或解析其 JSON 输出与错误码时使用此 skill。
 ---
 
 # MintImage CLI
 
-使用 `mint-image`（Windows 为 `mint-image.exe`，macOS 为 `mint-image`）在无 GUI 模式下执行 AI 生图与改图。CLI 不启动 Flutter 界面、不写入应用历史数据库、也不修改桌面端已保存配置，所有任务完成后立即退出。
+使用 `mint-image`（Windows 为 `mint-image.exe`，macOS 为 `mint-image`）在无 GUI 模式下执行 AI 生图与改图。CLI 不启动 Flutter 界面、不写入应用历史数据库、生图时也不修改桌面端已保存配置（仅 `profiles add` 会写入新配置），所有任务完成后立即退出。
 
 > 如果当前环境已接入 MintImage MCP 服务（可以看到 `list_profiles`、`generate_image`、`cutout_image` 工具），可直接调用这些工具；参数与本文 CLI 选项一一对应（如 `output_format` ↔ `--format`、`reference_images` ↔ `--image`、`markup_image` ↔ `--markup`，`cutout_image` 对应一键 `--cutout`），返回相同的 JSON 结果，并在单任务图片或合图 ≤ 3.75 MiB 时附带内联预览图。本 skill 介绍通过 shell 调用 CLI 的方式。
 
@@ -14,15 +14,33 @@ description: >-
 
 按以下优先级确定可执行命令（下文统一以 `mint-image` 代称）：
 
-1. **系统 PATH**：检查是否已可直接运行 `mint-image`（PowerShell：`Get-Command mint-image`；macOS：`command -v mint-image`）。
-2. **本地已解压的桌面发行包 / 默认安装目录**：
+1. **随包 CLI（首选，与本 skill 版本一致）**：本 skill 随桌面发行包一起发布，与 `cli/` 同处解压根目录。以下路径**相对于本 `SKILL.md` 所在目录**（不是当前工作目录），请先解析为绝对路径并确认文件存在：
+
+   | 平台 | 可执行文件相对路径 |
+   | --- | --- |
+   | Windows x64 | `../../cli/bin/mint-image.exe` |
+   | macOS arm64 | `../../cli/bin/mint-image` |
+
+   ```text
+   <解压根目录>/
+     mint_image.exe               # Windows 图形界面（macOS 为 .app），不是 CLI，不要用它执行命令
+     cli/
+       bin/mint-image.exe         # CLI 入口；macOS 为 bin/mint-image
+       lib/                       # CLI 依赖的原生库，必须保留
+     skills/
+       mint-image-cli/SKILL.md    # 本文件
+   ```
+
+   如果本 skill 已被单独复制到其他目录（如 `~/.claude/skills/`），或位于源码仓库内，上述相对路径不存在，请继续按下面的顺序查找。
+2. **系统 PATH**：检查是否已可直接运行 `mint-image`（PowerShell：`Get-Command mint-image`；macOS：`command -v mint-image`）。
+3. **本地已解压的桌面发行包 / 默认安装目录**：
    - Windows：用户已解压目录或 `%LOCALAPPDATA%\MintImage\cli\bin\mint-image.exe`
    - macOS：用户已解压目录或 `~/.local/share/mint-image/cli/bin/mint-image`
    - **必须保留完整 `cli/` 目录结构**（依赖同级 `cli/lib/` 中的原生库，不要只单独复制可执行文件）。
-3. **当前源码仓库内**：
+4. **当前源码仓库内**：
    - 优先使用已构建产物：`build/cli/bundle/bin/mint-image.exe`（Windows）或 `build/cli/bundle/bin/mint-image`（macOS）。
    - 未构建时可在项目根目录直接运行 `dart run bin/mint_image.dart ...`，或执行 `dart run tool/build_cli.dart` 构建。
-4. **本地未找到时，从 GitHub Releases 下载**：
+5. **本地未找到时，从 GitHub Releases 下载**：
    - 发布页：`https://github.com/aiqinxuancai/MintImage/releases`
    - CLI 随完整桌面压缩包一起分发（无独立单文件 exe），解压后使用包内的 `cli/bin/mint-image.exe`（Windows）或 `cli/bin/mint-image`（macOS），并保留 `cli/lib/`：
      - Windows x64：`https://github.com/aiqinxuancai/MintImage/releases/latest/download/MintImage-windows-x64.zip`
@@ -66,6 +84,17 @@ mint-image profiles
 
 - 返回 JSON 中的 `profiles[]` 仅包含公开字段（`id`、`name`、`base_url`、`model`、`api_mode`、`stream`、`is_active`、`has_api_key`，以及 `gemini` 配置的 `gemini_thinking_level`），**绝不输出 API Key**。
 - 检查目标配置的 `has_api_key` 为 `true`；若要切换非当前配置，使用 `--profile "<名称或ID>"`（存在同名配置时必须使用 `id`）。
+- 用户要求新增配置时使用 `profiles add`（零费用、不联网、不校验密钥）：
+
+  ```bash
+  # 密钥从 stdin 或 MINT_IMAGE_API_KEY 传入；PowerShell 用 Get-Content key.txt | mint-image ...
+  mint-image profiles add --name '我的中转' --api-mode images \
+    --base-url https://example.com --model gpt-image-2 --api-key-stdin < key.txt
+  ```
+
+  - `--name` 不能与已有配置重名；默认不改变当前选中的配置，用户明确要求时才加 `--activate`。
+  - 桌面端运行时会拒绝写入（`config_error`，退出码 `2`）。请让用户自行退出桌面端后重试，**不要强制结束进程**，否则可能中断正在进行的生图任务。
+  - 完整参数见 [参数参考](./references/cli-options.md#profiles-add-参数)。
 - 若未配置桌面端或需要完全隔离，使用 `--no-app-config` 并通过环境变量提供 `MINT_IMAGE_API_KEY`、`MINT_IMAGE_BASE_URL`、`MINT_IMAGE_MODEL`（尽量避免在命令行明文传递 `--api-key`）。
 - 配置优先级：**命令行参数 > `MINT_IMAGE_*` 环境变量 > MintImage 已保存配置 > 默认值**。
 
@@ -74,12 +103,12 @@ mint-image profiles
 #### 文生图（自动命名到目录）
 
 ```powershell
-# PowerShell
+# PowerShell（在解压根目录运行）
 .\cli\bin\mint-image.exe generate --prompt "薄荷绿背景上的一只猫" --output-dir .\images
 ```
 
 ```bash
-# macOS / bash
+# macOS / bash（在解压根目录运行）
 ./cli/bin/mint-image generate --prompt '薄荷绿背景上的一只猫' --output-dir ./images
 ```
 

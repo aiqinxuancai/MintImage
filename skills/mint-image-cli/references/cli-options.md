@@ -6,8 +6,9 @@
 | --- | --- |
 | `mint-image generate [选项]` | 执行文生图或图生图（也可省略 `generate` 直接传选项，推荐显式书写） |
 | `mint-image profiles [选项]` | 以 JSON 列出桌面端已保存的生图配置（不输出密钥、不联网） |
+| `mint-image profiles add --name <名称> [选项]` | 添加并保存一个生图配置（不联网，不校验密钥）；需先退出桌面端 |
 | `mint-image mcp` | 以 stdio 启动本地 MCP 服务（工具 `list_profiles`、`generate_image`、`cutout_image`；单任务结果自动内联 ≤ 3.75 MiB 图片或合图），供 MCP 客户端配置使用，不要在 shell 中直接调用 |
-| `mint-image --help` / `mint-image profiles --help` / `mint-image mcp --help` | 输出帮助文本并退出 `0`（无参运行同 `--help`） |
+| `mint-image --help` / `mint-image profiles --help` / `mint-image profiles add --help` / `mint-image mcp --help` | 输出帮助文本并退出 `0`（无参运行同 `--help`） |
 
 ## 完整参数表
 
@@ -16,7 +17,7 @@
 | 参数 | 简写 | 环境变量 | 允许值 / 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `--profile` | — | — | 默认桌面端当前选中配置 | 按完整 ID（优先）或完整名称精确选择已保存配置；同名冲突时须用 ID |
-| `--settings-file` | — | `MINT_IMAGE_SETTINGS_FILE` | 自动查找桌面端路径 | 显式指定配置文件；同时适用于 `generate` 和 `profiles` |
+| `--settings-file` | — | `MINT_IMAGE_SETTINGS_FILE` | 自动查找桌面端路径 | 显式指定配置文件；同时适用于 `generate`、`profiles` 和 `profiles add` |
 | `--app-config` / `--no-app-config` | — | — | 默认开启 | 禁用自动读取桌面配置；`--no-app-config` 不可与 `--profile` 或 `--settings-file` 同用 |
 | `--base-url` | — | `MINT_IMAGE_BASE_URL` | 继承配置；无配置时 OpenAI 模式为 `https://api.openai.com`，`gemini` 为 `https://generativelanguage.googleapis.com` | 仅限 `http`/`https`，不可含凭据/查询参数/片段；`images`/`images_async` 自动去除末尾 `/v1`，`responses`/`gemini` 保留显式 `/v1`、`/v1beta` 与中转子路径 |
 | `--api-key` | — | `MINT_IMAGE_API_KEY` | 继承配置；必填 | 禁止含换行；强烈建议复用桌面配置或通过环境变量传入 |
@@ -60,6 +61,28 @@
 | macOS | 按顺序查找：`~/Library/Containers/com.aiqin.mintImage/Data/Library/Preferences/com.aiqin.mintImage.plist`，其次 `~/Library/Preferences/com.aiqin.mintImage.plist` |
 
 `--settings-file` / `MINT_IMAGE_SETTINGS_FILE` 支持三种格式：Windows `shared_preferences.json`、macOS `.plist`（仅在 macOS 上经 `/usr/bin/plutil` 转换）、或包含 `profiles` 数组的原始 `SettingsModel` JSON。
+
+## profiles add 参数
+
+不继承已有配置；优先级为命令行参数 > 环境变量 > 协议默认值。
+
+| 参数 | 简写 | 环境变量 | 允许值 / 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `--name` | `-n` | — | 必填 | 不能与已有配置重名 |
+| `--api-mode` | — | — | `images`（默认）、`images_async`、`responses`、`gemini` | API 协议 |
+| `--base-url` | — | `MINT_IMAGE_BASE_URL` | 协议官方地址 | 校验规则同 `generate` |
+| `--model` | `-m` | `MINT_IMAGE_MODEL` | 协议默认模型 | 模型名 |
+| `--api-key-stdin` | — | — | 关闭 | 从 stdin 读取密钥，不可与 `--api-key` 同用 |
+| `--api-key` | — | `MINT_IMAGE_API_KEY` | 必填（可由 stdin 提供） | 明文参数会留在命令历史中 |
+| `--stream` | — | — | 关闭 | 不适用于 `images_async` |
+| `--reasoning-effort` | — | — | 同 `generate` | 仅适用于 `responses` |
+| `--size-in-prompt` | — | — | 关闭 | 将尺寸和宽高比加入提示词，仅适用于 `responses` |
+| `--thinking-level` | — | — | 同 `generate` | 仅适用于 `gemini` |
+| `--safety-identifier` | — | — | 空 | 最多 128 字符 |
+| `--activate` | — | — | 关闭 | 设为当前配置；没有任何配置时自动选中 |
+| `--settings-file` | — | `MINT_IMAGE_SETTINGS_FILE` | 自动查找桌面端路径 | 指定的文件必须已存在 |
+
+成功时返回 `{"ok": true, "settings_file": ..., "active_profile_id": ..., "profile": {...}}`，`profile` 的字段与 `profiles[]` 中的条目相同，不含密钥。桌面端正在运行、名称重复、配置文件损坏或无法写入时返回 `config_error`（退出码 `2`），原文件保持不变。macOS 首次使用前需启动并退出一次桌面端。
 
 ## JSON 输出协议
 

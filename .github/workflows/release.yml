@@ -43,6 +43,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath build/cli/bundle -Destination build/windows/x64/runner/Release/cli -Recurse
 
+      - name: Bundle and verify Agent skill
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath skills -Destination build/windows/x64/runner/Release/skills -Recurse
+          # SKILL.md documents this path relative to its own directory.
+          $cli = '../../cli/bin/mint-image.exe'
+          Set-Location build/windows/x64/runner/Release/skills/mint-image-cli
+          if (-not (Select-String -LiteralPath SKILL.md -SimpleMatch "``$cli``" -Quiet)) { throw "SKILL.md does not reference $cli" }
+          & $cli --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Archive Windows build
         run: |
           cd build/windows/x64/runner/Release
@@ -120,10 +131,19 @@ jobs:
           flutter test test/cli
           cp -R build/cli/bundle build/macos/Build/Products/Release/cli
 
+      - name: Bundle and verify Agent skill
+        run: |
+          cp -R skills build/macos/Build/Products/Release/skills
+          # SKILL.md documents this path relative to its own directory.
+          cli='../../cli/bin/mint-image'
+          cd build/macos/Build/Products/Release/skills/mint-image-cli
+          grep -qF "\`$cli\`" SKILL.md
+          "$cli" --help
+
       - name: Archive macOS build
         run: |
           cd build/macos/Build/Products/Release
-          zip -r ../../../../../MintImage-macos-arm64.zip *.app cli
+          zip -r ../../../../../MintImage-macos-arm64.zip *.app cli skills
 
       - uses: actions/upload-artifact@v6
         with:

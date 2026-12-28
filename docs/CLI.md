@@ -6,7 +6,7 @@ MintImage 完整桌面包附带的命令行功能，适合 Agent、脚本和自�
 
 ## 获取与运行
 
-下载完整桌面包 `MintImage-windows-x64.zip` 或 `MintImage-macos-arm64.zip`，保留解压后的文件结构。CLI 位于包内的 `cli/` 目录：
+下载完整桌面包 `MintImage-windows-x64.zip` 或 `MintImage-macos-arm64.zip`，保留解压后的文件结构。CLI 位于包内的 `cli/` 目录，供 Agent 使用的 skill 位于同级的 `skills/` 目录：
 
 ```text
 cli/
@@ -14,7 +14,11 @@ cli/
   bin/README.md        # 快速使用说明（命令示例以 bin 目录为当前目录）
   lib/                 # 构建工具生成的原生依赖
   README.md            # 本文档
+skills/
+  mint-image-cli/      # Agent skill（SKILL.md 与 references/）
 ```
+
+`SKILL.md` 中标注了随包 CLI 相对于 skill 目录的路径：`../../cli/bin/mint-image.exe`（Windows）或 `../../cli/bin/mint-image`（macOS）。请保持 `skills/` 与 `cli/` 同级；如果只把 skill 复制到其他位置，相对路径会失效，此时可将 `cli/bin` 加入 PATH。
 
 不单独发布 CLI 包，也不提供自动释放缓存的单文件封装。图形界面和命令行均随完整应用包分发。Agent 直接调用 `cli/bin` 中的控制台入口；将该目录加入 PATH 后可使用 `mint-image` 命令。下文示例默认从 `cli/` 目录运行。运行发布包无需安装 Dart 或 Flutter。
 
@@ -26,11 +30,11 @@ dart run bin/mint_image.dart --help
 dart run tool/build_cli.dart
 ```
 
-内部构建产物为 `build/cli/bundle/bin/mint-image.exe`（Windows）或 `build/cli/bundle/bin/mint-image`（macOS）。发布流程将整个 `build/cli/bundle/` 复制到完整桌面包的 `cli/` 目录。在目标操作系统和 CPU 架构上构建，默认使用当前架构。
+内部构建产物为 `build/cli/bundle/bin/mint-image.exe`（Windows）或 `build/cli/bundle/bin/mint-image`（macOS）。发布流程将整个 `build/cli/bundle/` 复制到完整桌面包的 `cli/` 目录，并将仓库的 `skills/` 复制到同级目录。在目标操作系统和 CPU 架构上构建，默认使用当前架构。
 
 ## 文生图与并行
 
-默认直接读取当前系统用户在 MintImage 中保存的生图配置，不需要重复填写密钥、Base URL 或模型名。不传 `--profile` 时使用桌面端当前选中的配置；API 协议、流式开关和全局请求超时也会继承。每次调用重新读取已保存设置，不要求桌面端正在运行。CLI 只读配置，不改写桌面端的选择、历史或其他设置。
+默认直接读取当前系统用户在 MintImage 中保存的生图配置，不需要重复填写密钥、Base URL 或模型名。不传 `--profile` 时使用桌面端当前选中的配置；API 协议、流式开关和全局请求超时也会继承。每次调用重新读取已保存设置，不要求桌面端正在运行。生图时 CLI 只读配置，不改写桌面端的选择、历史或其他设置；只有 [`profiles add`](#添加配置) 会写入新配置。
 
 PowerShell：
 
@@ -87,6 +91,59 @@ GPT Image 2.6 支持 `--format gif` 和 `--format svg`，会自动关闭单次�
 
 `has_api_key` 仅表示是否已填写密钥。Gemini 配置还会显示 `gemini_thinking_level`，可用 `--thinking-level` 临时覆盖。没有保存配置时，命令成功返回空 `profiles` 数组和提示信息。不会输出提示词优化配置、WebDAV 密码或其他非生图设置。
 
+### 添加配置
+
+`profiles add` 把新的生图配置保存到 MintImage，桌面端和 CLI 共用。命令不联网，不校验密钥是否有效。
+
+```powershell
+# PowerShell：从文件读取密钥，避免留在命令历史中
+Get-Content .\key.txt | .\bin\mint-image.exe profiles add --name "我的中转" --base-url https://example.com --model gpt-image-2 --api-key-stdin
+```
+
+```bash
+# macOS：添加 Gemini 配置，并设为当前配置
+./bin/mint-image profiles add --name 'Banana 3' --api-mode gemini --thinking-level high --activate --api-key-stdin < key.txt
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--name`、`-n` | 必填，不能与已有配置重名 |
+| `--api-mode` | `images`（默认）、`images_async`、`responses` 或 `gemini` |
+| `--base-url`、`--model`（`-m`） | 默认使用所选协议的官方地址和默认模型；也读取 `MINT_IMAGE_BASE_URL`、`MINT_IMAGE_MODEL` |
+| `--api-key-stdin`、`--api-key` | 二选一；都未提供时使用 `MINT_IMAGE_API_KEY`。密钥必填，`--api-key` 会留在命令历史中 |
+| `--stream` | 启用流式请求，不适用于 `images_async` |
+| `--reasoning-effort`、`--size-in-prompt` | 思考等级、将尺寸加入提示词，仅适用于 `responses` |
+| `--thinking-level` | 思考等级，仅适用于 `gemini` |
+| `--safety-identifier` | 可选匿名安全标识，最多 128 字符 |
+| `--activate` | 设为当前配置；默认保持桌面端原有选择，没有任何配置时自动选中 |
+| `--settings-file` | 写入指定的已有配置文件 |
+
+成功时返回新配置的公开字段，不输出密钥：
+
+```json
+{
+  "ok": true,
+  "settings_file": "/absolute/path/to/preferences.plist",
+  "active_profile_id": "profile-id",
+  "profile": {
+    "id": "new-profile-id",
+    "name": "我的中转",
+    "base_url": "https://example.com",
+    "model": "gpt-image-2",
+    "api_mode": "images",
+    "stream": false,
+    "is_active": false,
+    "has_api_key": true
+  }
+}
+```
+
+- **添加前请退出桌面端**（包括日志窗口）。桌面端会用内存中的设置覆盖配置文件，因此运行期间命令会拒绝写入，返回 `config_error` 和退出码 `2`。
+- Windows 上可以在首次启动桌面端之前添加配置；macOS 需要先启动并退出一次桌面端，由系统创建应用数据目录。
+- 其他配置和设置保持不变。多个进程可以同时添加配置。
+
+### 选择配置
+
 按名称选择配置（名称包含空格时加引号）：
 
 ```bash
@@ -102,7 +159,7 @@ GPT Image 2.6 支持 `--format gif` 和 `--format svg`，会自动关闭单次�
 | Windows | `%APPDATA%\com.aiqin\MintImage\shared_preferences.json` |
 | macOS | `~/Library/Containers/com.aiqin.mintImage/Data/Library/Preferences/com.aiqin.mintImage.plist`；兼容 `~/Library/Preferences/com.aiqin.mintImage.plist` |
 
-特殊安装位置可以用 `--settings-file 路径` 或环境变量 `MINT_IMAGE_SETTINGS_FILE` 指定。支持 Windows 偏好 JSON、macOS 偏好 plist 或 `SettingsModel` 原始 JSON。该选项可用于 `generate` 和 `profiles`。
+特殊安装位置可以用 `--settings-file 路径` 或环境变量 `MINT_IMAGE_SETTINGS_FILE` 指定。支持 Windows 偏好 JSON、macOS 偏好 plist 或 `SettingsModel` 原始 JSON。该选项可用于 `generate`、`profiles` 和 `profiles add`。
 
 仍支持完全独立的连接参数，并可覆盖配置中的部分字段。优先级为：**命令行参数 > 对应环境变量 > MintImage 保存的配置 > 默认值**。例如，`--model other-model --no-stream` 只覆盖本次调用使用的模型和流式开关。
 
@@ -212,7 +269,7 @@ cat prompt.txt | ./bin/mint-image generate --prompt-file -
 
 任务要求精确尺寸时，Agent 应逐一读取 `results[].files[]` 中的图片并核对宽高，再报告是否满足要求。`ok: true` 表示任务成功，实际尺寸与请求值存在偏差时也可返回成功。
 
-除 `--help` 外，`stdout` 只输出一份 UTF-8 JSON 文档。`profiles` 返回配置列表，`generate` 返回任务结果。任务按编号排列；`index` 从 1 开始。`files` 是已完整保存的图片绝对路径。不要依赖文件名格式来推断任务编号，使用返回的 JSON 字段。
+除 `--help` 外，`stdout` 只输出一份 UTF-8 JSON 文档。`profiles` 返回配置列表，`profiles add` 返回新配置，`generate` 返回任务结果。任务按编号排列；`index` 从 1 开始。`files` 是已完整保存的图片绝对路径。不要依赖文件名格式来推断任务编号，使用返回的 JSON 字段。
 
 全部成功示例：
 
